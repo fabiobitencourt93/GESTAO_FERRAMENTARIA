@@ -28,7 +28,7 @@ const getTurmaAtiva = async () => {
 };
 
 // ==========================================
-// ROTAS DE TURMAS / SEMESTRES (NOVO)
+// ROTAS DE TURMAS / SEMESTRES
 // ==========================================
 app.get('/api/turmas', async (req, res) => {
     try {
@@ -40,7 +40,6 @@ app.get('/api/turmas', async (req, res) => {
 app.post('/api/turmas', async (req, res) => {
     try {
         const { nome } = req.body;
-        // Ao criar uma turma nova, desativa as antigas e ativa a nova
         await pool.query('UPDATE turmas SET ativa = false');
         const result = await pool.query('INSERT INTO turmas (nome, ativa) VALUES ($1, true) RETURNING *', [nome]);
         res.status(201).json(result.rows[0]);
@@ -77,7 +76,7 @@ app.get('/api/projetos', async (req, res) => {
                  JOIN estampos es ON pe.estampo_id = es.id 
                  WHERE es.projeto_id = p.id) AS total_processos,
                  
-                -- CONTA APENAS AS CONCLUÍDAS (Ignorando letras maiúsculas e acentos)
+                -- CONTA APENAS AS CONCLUÍDAS
                 (SELECT COUNT(pr.id) 
                  FROM processos pr 
                  JOIN pecas pe ON pr.peca_id = pe.id 
@@ -193,7 +192,6 @@ app.post('/api/apontamentos/finalizar', async (req, res) => {
     try {
         const { processo_id, operador_id, ocorrencia, concluido } = req.body;
 
-        // 1. Encontra o apontamento aberto deste aluno nesta máquina e regista a hora de fim
         const resultApontamento = await pool.query(`
             UPDATE apontamentos 
             SET data_hora_fim = CURRENT_TIMESTAMP 
@@ -203,12 +201,10 @@ app.post('/api/apontamentos/finalizar', async (req, res) => {
             RETURNING *
         `, [processo_id, operador_id]);
 
-        // Se não encontrou nenhum apontamento a rodar para este crachá
         if (resultApontamento.rowCount === 0) {
             return res.status(400).json({ error: "Nenhum apontamento a decorrer encontrado para este crachá nesta operação." });
         }
 
-        // 2. Se o aluno digitou alguma ocorrência (ferramenta partida, etc.), guarda na base de dados
         if (ocorrencia && ocorrencia.trim() !== '') {
             await pool.query(`
                 INSERT INTO ocorrencias (projeto, peca, operacao, operador, ocorrencia, data_registro) 
@@ -223,7 +219,6 @@ app.post('/api/apontamentos/finalizar', async (req, res) => {
             `, [processo_id, operador_id, ocorrencia]);
         }
 
-        // 3. Se o aluno clicou no botão verde de "100%", atualiza o status da peça inteira
         if (concluido) {
             await pool.query(`
                 UPDATE processos 
@@ -240,18 +235,15 @@ app.post('/api/apontamentos/finalizar', async (req, res) => {
     }
 });
 
-
 // ==========================================
 // ROTA: Encerrar Apontamento 100% (COM AUTO-APONTAMENTO E XP)
 // ==========================================
 app.put('/api/apontamentos/finalizar-100', async (req, res) => {
     const { processo_id, operador_id, ocorrencia } = req.body;
     try {
-        // Descobre qual era o tempo planejado da operação (será usado para o XP e para o Auto-apontamento)
         const procQuery = await pool.query('SELECT tempo_planejado_min FROM processos WHERE id = $1', [processo_id]);
         const tempoPlanejado = procQuery.rows[0]?.tempo_planejado_min || 1;
 
-        // 1. Tenta parar o cronômetro caso o aluno tenha dado o Play antes
         const result = await pool.query(`
             UPDATE apontamentos 
             SET data_hora_fim = CURRENT_TIMESTAMP, ocorrencia = $3
@@ -259,22 +251,16 @@ app.put('/api/apontamentos/finalizar-100', async (req, res) => {
             RETURNING id
         `, [processo_id, operador_id, ocorrencia || null]);
 
-        // 2. SE O ALUNO CLICOU DIRETO EM 100% (Esqueceu de dar o Play)
         if (result.rowCount === 0) {
-            // Cria um apontamento retroativo instantâneo com o tempo perfeito!
             await pool.query(`
                 INSERT INTO apontamentos (processo_id, operador_id, data_hora_inicio, data_hora_fim, ocorrencia)
                 VALUES ($1, $2, CURRENT_TIMESTAMP - (CAST($3 AS NUMERIC) * INTERVAL '1 minute'), CURRENT_TIMESTAMP, $4)
             `, [processo_id, operador_id, tempoPlanejado, ocorrencia || null]);
         }
 
-        // 3. Marca a operação como Concluída no roteiro
         await pool.query(`UPDATE processos SET status = 'Concluído' WHERE id = $1`, [processo_id]);
 
-        // ==========================================
-        // 4. GAMIFICAÇÃO: INJEÇÃO DE XP NO ALUNO
-        // ==========================================
-        const xpGanho = 10; // NOVA REGRA: Fixo 10 XP por cada operação concluída
+        const xpGanho = 10;
         
         await pool.query(`
             UPDATE operadores 
@@ -334,7 +320,6 @@ app.get('/api/relatorios/processos', async (req, res) => {
                     processo_id,
                     operador_id,
                     EXTRACT(EPOCH FROM (data_hora_fim - data_hora_inicio))/60.0 AS duracao,
-                    -- Numera os cliques do mesmo aluno, na mesma operação, no mesmo dia
                     ROW_NUMBER() OVER(
                         PARTITION BY operador_id, processo_id, CAST(data_hora_inicio AS DATE) 
                         ORDER BY id DESC
@@ -351,7 +336,7 @@ app.get('/api/relatorios/processos', async (req, res) => {
                     MAX(op.id) AS operador_id_reg
                 FROM apontamentos_unicos a
                 LEFT JOIN operadores op ON a.operador_id = op.id
-                WHERE a.rn = 1 -- A MÁGICA AQUI: Pega apenas o clique 1 e descarta os duplos cliques!
+                WHERE a.rn = 1
                 GROUP BY a.processo_id
             )
             SELECT 
@@ -373,13 +358,11 @@ app.get('/api/relatorios/processos', async (req, res) => {
         
         const params = [turma_id];
         
-        // Filtro opcional por aluno
         if (operador_id && operador_id !== 'todos') {
             query += ` AND tr.operador_id_reg = $2`;
             params.push(operador_id);
         }
         
-        // Agrupa pelos nomes para evitar duplicatas vindas da tabela de engenharia
         query += ` 
             GROUP BY proj.nome, pec.nome, pr.nome_operacao, pr.maquina_sugerida
             ORDER BY proj.nome, pec.nome, MIN(pr.ordem_execucao);
@@ -405,8 +388,9 @@ app.get('/api/ocorrencias', async (req, res) => {
         res.json(result.rows);
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
+
 // ==========================================
-// ROTA 8: Status Ao Vivo dos Alunos (AGORA ORDENADO POR XP!)
+// ROTA 8: Status Ao Vivo dos Alunos (ORDENADO POR XP)
 // ==========================================
 app.get('/api/relatorios/ao-vivo', async (req, res) => {
     try {
@@ -452,13 +436,37 @@ app.get('/api/operadores', async (req, res) => {
 });
 
 app.post('/api/operadores', async (req, res) => {
+    const { id, nome, senha, turma_id } = req.body;
+    const senhaFinal = senha && senha.trim() !== '' ? senha.trim() : '1234';
     try {
-        const { id, nome, turma_id } = req.body;
         const idTurmaFinal = turma_id || await getTurmaAtiva();
-        const result = await pool.query('INSERT INTO operadores (id, nome, turma_id) VALUES ($1, $2, $3) RETURNING *', [id, nome, idTurmaFinal]);
+        const result = await pool.query(
+            'INSERT INTO operadores (id, nome, senha, turma_id) VALUES ($1, $2, $3, $4) RETURNING *',
+            [id, nome, senhaFinal, idTurmaFinal]
+        );
         res.json(result.rows[0]);
     } catch (err) {
         if (err.code === '23505') return res.status(400).json({ error: 'Este crachá já está cadastrado.' });
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.put('/api/operadores/:id', async (req, res) => {
+    const { id } = req.params;
+    const { nome, senha } = req.body;
+
+    try {
+        if (nome && senha) {
+            await pool.query('UPDATE operadores SET nome = $1, senha = $2 WHERE id = $3', [nome.trim(), senha.trim(), id]);
+        } else if (nome) {
+            await pool.query('UPDATE operadores SET nome = $1 WHERE id = $2', [nome.trim(), id]);
+        } else if (senha) {
+            await pool.query('UPDATE operadores SET senha = $1 WHERE id = $2', [senha.trim(), id]);
+        } else {
+            return res.status(400).json({ error: 'Nenhum dado enviado para atualização.' });
+        }
+        res.json({ message: 'Dados do aluno atualizados!' });
+    } catch (err) {
         res.status(500).json({ error: err.message });
     }
 });
@@ -470,6 +478,9 @@ app.delete('/api/operadores/:id', async (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// ==========================================
+// ENGENHARIA (PEÇAS E PROCESSOS)
+// ==========================================
 app.get('/api/projetos/:id/engenharia', async (req, res) => {
     try {
         const pecas = await pool.query(`SELECT pe.id, pe.nome, pe.pos FROM pecas pe JOIN estampos e ON pe.estampo_id = e.id WHERE e.projeto_id = $1 ORDER BY pe.pos ASC`, [req.params.id]);
@@ -506,6 +517,18 @@ app.post('/api/pecas', async (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+app.put('/api/pecas/:id', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { nome } = req.body;
+        await pool.query('UPDATE pecas SET nome = $1 WHERE id = $2', [nome, id]);
+        res.json({ message: "Peça atualizada com sucesso!" });
+    } catch (err) {
+        console.error("Erro ao atualizar peça:", err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.post('/api/processos', async (req, res) => {
     try {
         await pool.query('INSERT INTO processos (peca_id, ordem_execucao, nome_operacao, tempo_planejado_min, maquina_sugerida) VALUES ($1, $2, $3, $4, $5)', [req.body.peca_id, req.body.ordem_execucao, req.body.nome_operacao, req.body.tempo_planejado_min, req.body.maquina_sugerida]);
@@ -522,12 +545,8 @@ app.delete('/api/pecas/:id', async (req, res) => {
 
 app.delete('/api/processos/:id', async (req, res) => {
     try {
-        // 1º PASSO: Apaga todos os apontamentos (horas/xp) vinculados a esse processo
         await pool.query("DELETE FROM apontamentos WHERE processo_id = $1", [req.params.id]);
-        
-        // 2º PASSO: Agora sim, apaga o processo com segurança
         await pool.query("DELETE FROM processos WHERE id = $1", [req.params.id]);
-        
         res.json({ message: "Processo e seus apontamentos excluídos com sucesso!" });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -562,70 +581,8 @@ app.put(['/api/projetos/:id', '/api/projetos/:id/editar'], async (req, res) => {
 });
 
 // ==========================================
-// ROTA: Editar Nome do Aluno (Operador)
-// ==========================================
-app.put('/api/operadores/:id', async (req, res) => {
-    const { id } = req.params;
-    const { nome } = req.body;
-
-    if (!nome || !nome.trim()) {
-        return res.status(400).json({ error: "O nome não pode ficar vazio." });
-    }
-
-    try {
-        await pool.query(
-            'UPDATE operadores SET nome = $1 WHERE id = $2',
-            [nome.trim(), id]
-        );
-        res.json({ message: "Nome do aluno atualizado com sucesso!" });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
-
-// ROTA PARA EDITAR NOME DA PEÇA
-app.put('/api/pecas/:id', async (req, res) => {
-    try {
-        const { id } = req.params;
-        const { nome } = req.body;
-        
-        await pool.query('UPDATE pecas SET nome = $1 WHERE id = $2', [nome, id]);
-        
-        res.json({ message: "Peça atualizada com sucesso!" });
-    } catch (err) {
-        console.error("Erro ao atualizar peça:", err);
-        res.status(500).json({ error: err.message });
-    }
-});
-
-// ROTA PARA EDITAR PROCESSO
-app.put('/api/processos/:id', async (req, res) => {
-    try {
-        const { id } = req.params;
-        // Pega os dados que o Front-end enviou. Se o seu front-end envia minutos em vez de horas, 
-        // ajuste os nomes dos campos conforme o seu Axios
-        const { nome_operacao, maquina_sugerida, tempo_estimado_horas, tempo_planejado_min } = req.body;
-        
-        // Exemplo genérico atualizando nome e máquina:
-        await pool.query(
-            'UPDATE processos SET nome_operacao = $1, maquina_sugerida = $2 WHERE id = $3', 
-            [nome_operacao, maquina_sugerida, id]
-        );
-        
-        res.json({ message: "Processo atualizado com sucesso!" });
-    } catch (err) {
-        console.error("Erro ao atualizar processo:", err);
-        res.status(500).json({ error: err.message });
-    }
-});
-
-
-
-// ==========================================
 // ROTAS DE ESTOQUE (MATERIAIS E COMPONENTES)
 // ==========================================
-
-// 1. Listar todo o estoque
 app.get('/api/estoque', async (req, res) => {
     try {
         const result = await pool.query('SELECT * FROM estoque_itens ORDER BY categoria, descricao ASC');
@@ -633,12 +590,9 @@ app.get('/api/estoque', async (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// 2. Cadastrar novo material/componente
 app.post('/api/estoque', async (req, res) => {
     try {
         const { codigo_interno, descricao, categoria, especificacao, estoque_minimo } = req.body;
-        
-        // Forçamos 'Unid' como unidade de medida conforme sua regra
         const result = await pool.query(
             `INSERT INTO estoque_itens (codigo_interno, descricao, categoria, especificacao, unidade_medida, estoque_minimo) 
              VALUES ($1, $2, $3, $4, 'Unid', $5) RETURNING *`,
@@ -651,8 +605,6 @@ app.post('/api/estoque', async (req, res) => {
     }
 });
 
-
-// 2.1 Editar material do estoque
 app.put('/api/estoque/:id', async (req, res) => {
     try {
         const { codigo_interno, descricao, categoria, especificacao, estoque_minimo } = req.body;
@@ -669,7 +621,6 @@ app.put('/api/estoque/:id', async (req, res) => {
     }
 });
 
-// 2.2 Excluir material do estoque
 app.delete('/api/estoque/:id', async (req, res) => {
     try {
         await pool.query('DELETE FROM estoque_itens WHERE id = $1', [req.params.id]);
@@ -677,38 +628,32 @@ app.delete('/api/estoque/:id', async (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-
-
-// 3. Movimentar Estoque (Entrada ou Saída Inteligente)
 app.post('/api/estoque/movimentar', async (req, res) => {
     const { item_id, tipo_movimento, quantidade, operador_id, projeto_id, observacao } = req.body;
     
     try {
-        await pool.query('BEGIN'); // Inicia uma transação segura (Kardex + Saldo)
+        await pool.query('BEGIN');
         
-        // Salva o registro no histórico de movimentações
         await pool.query(
             `INSERT INTO estoque_movimentacoes (item_id, tipo_movimento, quantidade, operador_id, projeto_id, observacao) 
              VALUES ($1, $2, $3, $4, $5, $6)`,
             [item_id, tipo_movimento, quantidade, operador_id || null, projeto_id || null, observacao]
         );
 
-        // Atualiza a quantidade na tabela principal somando ou subtraindo
         const sinal = tipo_movimento === 'Entrada' ? '+' : '-';
         await pool.query(
             `UPDATE estoque_itens SET quantidade_atual = quantidade_atual ${sinal} $1 WHERE id = $2`,
             [quantidade, item_id]
         );
 
-        await pool.query('COMMIT'); // Salva as duas operações juntas
+        await pool.query('COMMIT');
         res.json({ message: `Movimentação de ${tipo_movimento} realizada com sucesso!` });
     } catch (err) { 
-        await pool.query('ROLLBACK'); // Desfaz se algo der errado, evitando falhas no saldo
+        await pool.query('ROLLBACK');
         res.status(500).json({ error: err.message }); 
     }
 });
 
-// 4. Relatório de Movimentações (Kardex)
 app.get('/api/estoque/movimentacoes', async (req, res) => {
     try {
         const query = `
@@ -736,14 +681,14 @@ app.get('/api/estoque/movimentacoes', async (req, res) => {
 });
 
 // ==========================================
-// ROTA DE LOGIN UNIFICADA (PROFESSOR E ALUNO)
+// LOGIN UNIFICADO (PROFESSOR E ALUNO)
 // ==========================================
 app.post('/api/auth/login', async (req, res) => {
     const { tipo, senha, cracha } = req.body;
 
-    // 1. LOGIN DO PROFESSOR
-    if (tipo === 'professor') {
-        const senhaCorreta = process.env.ADMIN_PASSWORD || 'sua_senha_atual';
+    // 1. Login do Professor
+    if (!tipo || tipo === 'professor') {
+        const senhaCorreta = process.env.ADMIN_PASSWORD || '260817';
         if (senha === senhaCorreta) {
             return res.json({
                 perfil: 'professor',
@@ -753,19 +698,23 @@ app.post('/api/auth/login', async (req, res) => {
         return res.status(401).json({ error: 'Senha de professor incorreta.' });
     }
 
-    // 2. LOGIN DO ALUNO (Pelo ID do Crachá)
+    // 2. Login do Aluno (Crachá + Senha)
     if (tipo === 'aluno') {
         try {
             const result = await pool.query(
-                'SELECT id, nome, COALESCE(xp_acumulado, 0) AS xp FROM operadores WHERE id = $1',
+                'SELECT id, nome, senha, COALESCE(xp_acumulado, 0) AS xp FROM operadores WHERE id = $1',
                 [cracha]
             );
             if (result.rows.length === 0) {
-                return res.status(404).json({ error: 'Crachá não encontrado na turma atual.' });
+                return res.status(404).json({ error: 'Crachá não encontrado.' });
+            }
+            const aluno = result.rows[0];
+            if (String(aluno.senha) !== String(senha)) {
+                return res.status(401).json({ error: 'Senha incorreta.' });
             }
             return res.json({
                 perfil: 'aluno',
-                usuario: result.rows[0]
+                usuario: { id: aluno.id, nome: aluno.nome, xp: aluno.xp }
             });
         } catch (err) {
             return res.status(500).json({ error: err.message });
@@ -775,190 +724,22 @@ app.post('/api/auth/login', async (req, res) => {
     res.status(400).json({ error: 'Tipo de login inválido.' });
 });
 
+// ==========================================
+// RANKING DE XP (FILTRADO PELA TURMA ATIVA)
+// ==========================================
 app.get('/api/ranking', async (req, res) => {
     try {
+        const turma_id = req.query.turma_id || await getTurmaAtiva();
         const result = await pool.query(`
             SELECT id, nome, COALESCE(xp_acumulado, 0) AS xp
             FROM operadores
+            WHERE turma_id = $1
             ORDER BY xp DESC, nome ASC
-        `);
+        `, [turma_id]);
         res.json(result.rows);
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
 });
-
-// ==========================================
-// 1. LOGIN UNIFICADO (PROFESSOR E ALUNO)
-// ==========================================
-app.post('/api/auth/login', async (req, res) => {
-    const { tipo, senha, cracha } = req.body;
-
-    // Login do Professor (se tipo não vier, mantém compatibilidade com o login antigo)
-    if (!tipo || tipo === 'professor') {
-        const senhaCorreta = process.env.ADMIN_PASSWORD || 'sua_senha_atual';
-        if (senha === senhaCorreta) {
-            return res.json({
-                perfil: 'professor',
-                usuario: { id: 0, nome: 'Professor' }
-            });
-        }
-        return res.status(401).json({ error: 'Senha de professor incorreta.' });
-    }
-
-    // Login do Aluno (Crachá + Senha)
-    if (tipo === 'aluno') {
-        try {
-            const result = await pool.query(
-                'SELECT id, nome, senha, COALESCE(xp_acumulado, 0) AS xp FROM operadores WHERE id = $1',
-                [cracha]
-            );
-            if (result.rows.length === 0) {
-                return res.status(404).json({ error: 'Crachá não encontrado.' });
-            }
-            const aluno = result.rows[0];
-            if (String(aluno.senha) !== String(senha)) {
-                return res.status(401).json({ error: 'Senha incorreta.' });
-            }
-            return res.json({
-                perfil: 'aluno',
-                usuario: { id: aluno.id, nome: aluno.nome, xp: aluno.xp }
-            });
-        } catch (err) {
-            return res.status(500).json({ error: err.message });
-        }
-    }
-
-    res.status(400).json({ error: 'Tipo de login inválido.' });
-});
-
-// ==========================================
-// 2. CADASTRAR ALUNO (COM SENHA INICIAL)
-// ==========================================
-// Na sua rota POST /api/operadores existente, inclua a coluna senha:
-app.post('/api/operadores', async (req, res) => {
-    const { id, nome, senha } = req.body;
-    const senhaFinal = senha && senha.trim() !== '' ? senha.trim() : '1234';
-    try {
-        const turma_id = await getTurmaAtiva();
-        await pool.query(
-            'INSERT INTO operadores (id, nome, senha, turma_id) VALUES ($1, $2, $3, $4)',
-            [id, nome, senhaFinal, turma_id]
-        );
-        res.json({ message: 'Aluno cadastrado com sucesso!' });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
-
-// ==========================================
-// 3. EDITAR NOME OU REDEFINIR SENHA DO ALUNO
-// ==========================================
-app.put('/api/operadores/:id', async (req, res) => {
-    const { id } = req.params;
-    const { nome, senha } = req.body;
-
-    try {
-        if (nome && senha) {
-            await pool.query('UPDATE operadores SET nome = $1, senha = $2 WHERE id = $3', [nome.trim(), senha.trim(), id]);
-        } else if (nome) {
-            await pool.query('UPDATE operadores SET nome = $1 WHERE id = $2', [nome.trim(), id]);
-        } else if (senha) {
-            await pool.query('UPDATE operadores SET senha = $1 WHERE id = $2', [senha.trim(), id]);
-        } else {
-            return res.status(400).json({ error: 'Nenhum dado enviado para atualização.' });
-        }
-        res.json({ message: 'Dados do aluno atualizados!' });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
-
-// ==========================================
-// 1. LOGIN UNIFICADO (PROFESSOR E ALUNO)
-// ==========================================
-app.post('/api/auth/login', async (req, res) => {
-    const { tipo, senha, cracha } = req.body;
-
-    // Login do Professor (se tipo não vier, mantém compatibilidade com o login antigo)
-    if (!tipo || tipo === 'professor') {
-        const senhaCorreta = process.env.ADMIN_PASSWORD || 'sua_senha_atual';
-        if (senha === senhaCorreta) {
-            return res.json({
-                perfil: 'professor',
-                usuario: { id: 0, nome: 'Professor' }
-            });
-        }
-        return res.status(401).json({ error: 'Senha de professor incorreta.' });
-    }
-
-    // Login do Aluno (Crachá + Senha)
-    if (tipo === 'aluno') {
-        try {
-            const result = await pool.query(
-                'SELECT id, nome, senha, COALESCE(xp_acumulado, 0) AS xp FROM operadores WHERE id = $1',
-                [cracha]
-            );
-            if (result.rows.length === 0) {
-                return res.status(404).json({ error: 'Crachá não encontrado.' });
-            }
-            const aluno = result.rows[0];
-            if (String(aluno.senha) !== String(senha)) {
-                return res.status(401).json({ error: 'Senha incorreta.' });
-            }
-            return res.json({
-                perfil: 'aluno',
-                usuario: { id: aluno.id, nome: aluno.nome, xp: aluno.xp }
-            });
-        } catch (err) {
-            return res.status(500).json({ error: err.message });
-        }
-    }
-
-    res.status(400).json({ error: 'Tipo de login inválido.' });
-});
-
-// ==========================================
-// 2. CADASTRAR ALUNO (COM SENHA INICIAL)
-// ==========================================
-// Na sua rota POST /api/operadores existente, inclua a coluna senha:
-app.post('/api/operadores', async (req, res) => {
-    const { id, nome, senha } = req.body;
-    const senhaFinal = senha && senha.trim() !== '' ? senha.trim() : '1234';
-    try {
-        const turma_id = await getTurmaAtiva();
-        await pool.query(
-            'INSERT INTO operadores (id, nome, senha, turma_id) VALUES ($1, $2, $3, $4)',
-            [id, nome, senhaFinal, turma_id]
-        );
-        res.json({ message: 'Aluno cadastrado com sucesso!' });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
-
-// ==========================================
-// 3. EDITAR NOME OU REDEFINIR SENHA DO ALUNO
-// ==========================================
-app.put('/api/operadores/:id', async (req, res) => {
-    const { id } = req.params;
-    const { nome, senha } = req.body;
-
-    try {
-        if (nome && senha) {
-            await pool.query('UPDATE operadores SET nome = $1, senha = $2 WHERE id = $3', [nome.trim(), senha.trim(), id]);
-        } else if (nome) {
-            await pool.query('UPDATE operadores SET nome = $1 WHERE id = $2', [nome.trim(), id]);
-        } else if (senha) {
-            await pool.query('UPDATE operadores SET senha = $1 WHERE id = $2', [senha.trim(), id]);
-        } else {
-            return res.status(400).json({ error: 'Nenhum dado enviado para atualização.' });
-        }
-        res.json({ message: 'Dados do aluno atualizados!' });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-});
-
 
 app.listen(port, () => { console.log(`Servidor rodando na porta ${port}`); });
