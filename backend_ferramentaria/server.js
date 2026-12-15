@@ -564,6 +564,27 @@ app.put(['/api/projetos/:id', '/api/projetos/:id/editar'], async (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// ==========================================
+// ROTA: Editar Nome do Aluno (Operador)
+// ==========================================
+app.put('/api/operadores/:id', async (req, res) => {
+    const { id } = req.params;
+    const { nome } = req.body;
+
+    if (!nome || !nome.trim()) {
+        return res.status(400).json({ error: "O nome não pode ficar vazio." });
+    }
+
+    try {
+        await pool.query(
+            'UPDATE operadores SET nome = $1 WHERE id = $2',
+            [nome.trim(), id]
+        );
+        res.json({ message: "Nome do aluno atualizado com sucesso!" });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
 
 // ROTA PARA EDITAR NOME DA PEÇA
 app.put('/api/pecas/:id', async (req, res) => {
