@@ -4,7 +4,7 @@ import axios from 'axios';
 import * as THREE from 'three';
 import {
   Trophy, LayoutGrid, Package, LogOut, Award, Crown,
-  Camera, Search, X, Wrench, Zap
+  Camera, Search, X, Wrench, Zap, Volume2, VolumeX
 } from 'lucide-react';
 
 function Ranking() {
@@ -12,6 +12,11 @@ function Ranking() {
   const fileInputRef = useRef(null);
   const threeContainerRef = useRef(null);
   const canvas2DRef = useRef(null);
+
+  // Referências para áudio procedural de trovões
+  const audioCtxRef = useRef(null);
+  const somAtivoRef = useRef(true);
+  const [somAtivo, setSomAtivo] = useState(true);
 
   const [ranking, setRanking] = useState([]);
   const [carregando, setCarregando] = useState(true);
@@ -44,7 +49,104 @@ function Ranking() {
   }, []);
 
   // =========================================================================
-  // MOTOR HÍBRIDO 3D (THREE.JS PBR) + 2D (OPTICAL FLARES & MICRO-PARTÍCULAS)
+  // SINTETIZADOR DE TROVÕES (WEB AUDIO API - SEM ARQUIVOS EXTERNOS)
+  // =========================================================================
+  const tocarTrovaoProcedural = (intensidade = 1.0) => {
+    if (!somAtivoRef.current) return;
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioContextClass();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume();
+      }
+      if (ctx.state !== 'running') return;
+
+      const duracao = 2.6 + Math.random() * 1.4;
+      const sampleRate = ctx.sampleRate;
+      const bufferSize = Math.floor(sampleRate * duracao);
+      const buffer = ctx.createBuffer(1, bufferSize, sampleRate);
+      const data = buffer.getChannelData(0);
+
+      // Ruído browniano modulado com estalos iniciais e eco grave
+      let lastOut = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const t = i / sampleRate;
+        const white = Math.random() * 2 - 1;
+        lastOut = (lastOut + 0.04 * white) / 1.04;
+
+        // Estalo agudo inicial + ondas secundárias de eco nas nuvens
+        const crack = t < 0.14 ? white * Math.exp(-t * 22) * 0.65 : 0;
+        const eco1 = Math.sin(t * 7.5) * 0.25 + 0.75;
+        const eco2 = Math.cos(t * 3.2 + 1.1) * 0.2 + 0.8;
+        const envelope = Math.exp(-t * 1.15) * eco1 * eco2;
+
+        data[i] = (lastOut * 3.8 + crack) * envelope;
+      }
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+
+      const filtroGrave = ctx.createBiquadFilter();
+      filtroGrave.type = 'lowpass';
+      filtroGrave.frequency.setValueAtTime(340 * intensidade, ctx.currentTime);
+      filtroGrave.frequency.exponentialRampToValueAtTime(52, ctx.currentTime + duracao);
+
+      const gainNode = ctx.createGain();
+      const volumeFinal = Math.min(0.45, 0.26 * intensidade);
+      gainNode.gain.setValueAtTime(0.01, ctx.currentTime);
+      gainNode.gain.linearRampToValueAtTime(volumeFinal, ctx.currentTime + 0.05);
+      gainNode.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duracao);
+
+      source.connect(filtroGrave);
+      filtroGrave.connect(gainNode);
+      gainNode.connect(ctx.destination);
+
+      source.start();
+    } catch (e) {
+      // Ignora bloqueios de autoplay antes da primeira interação
+    }
+  };
+
+  const alternarSom = () => {
+    const novoEstado = !somAtivo;
+    setSomAtivo(novoEstado);
+    somAtivoRef.current = novoEstado;
+
+    if (novoEstado) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass && !audioCtxRef.current) {
+        audioCtxRef.current = new AudioContextClass();
+      }
+      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume();
+      }
+      tocarTrovaoProcedural(0.95);
+    }
+  };
+
+  // Desbloqueia o AudioContext automaticamente no primeiro clique na tela
+  useEffect(() => {
+    const desbloquearAudio = () => {
+      if (somAtivoRef.current && audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume();
+      }
+    };
+    window.addEventListener('pointerdown', desbloquearAudio);
+    return () => {
+      window.removeEventListener('pointerdown', desbloquearAudio);
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, []);
+
+  // =========================================================================
+  // MOTOR HÍBRIDO 3D (THREE.JS PBR) + 2D (TEMPESTADE, RAIOS E CLARÕES)
   // =========================================================================
   useEffect(() => {
     const container3D = threeContainerRef.current;
@@ -58,7 +160,9 @@ function Ranking() {
     // 1. CONFIGURAÇÃO DA CENA 3D (THREE.JS)
     // -----------------------------------------------------------------------
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x05070b, 0.055);
+    const baseFogColor = new THREE.Color(0x04070d);
+    const stormFogColor = new THREE.Color(0x1e3a5f);
+    scene.fog = new THREE.FogExp2(baseFogColor.getHex(), 0.052);
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
     camera.position.set(4.8, 3.4, 5.6);
@@ -68,10 +172,10 @@ function Ranking() {
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.25;
+    renderer.toneMappingExposure = 1.3;
     container3D.appendChild(renderer.domElement);
 
-    // Textura procedural de aço escovado (Bump + Roughness)
+    // Textura procedural de aço escovado
     const criarTexturaAcoEscovado = () => {
       const texCanvas = document.createElement('canvas');
       texCanvas.width = 512;
@@ -97,32 +201,37 @@ function Ranking() {
 
     const brushedTexture = criarTexturaAcoEscovado();
 
-    // Iluminação Industrial Realista
-    const ambientLight = new THREE.AmbientLight(0x1e293b, 1.4);
-    scene.add(ambientLight);
+    // Iluminação de Tempestade Industrial
+    const hemiLight = new THREE.HemisphereLight(0x38bdf8, 0x090d16, 0.85);
+    scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0x93c5fd, 2.2);
+    const keyLight = new THREE.DirectionalLight(0x93c5fd, 1.8);
     keyLight.position.set(6, 10, 5);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xf97316, 1.3);
+    const rimLight = new THREE.DirectionalLight(0xf97316, 1.2);
     rimLight.position.set(-6, 4, -5);
     scene.add(rimLight);
 
-    // Luz dinâmica da ponta da ferramenta (faíscas e arcos iluminam o aço em tempo real)
+    // Luz da ponta da ferramenta
     const cuttingLight = new THREE.PointLight(0xff7b00, 3.5, 9);
     cuttingLight.position.set(0, 0.35, 0);
     scene.add(cuttingLight);
 
-    const arcLight = new THREE.PointLight(0x38bdf8, 0, 14);
-    arcLight.position.set(0, 1.2, 0);
+    // Luzes intensas de relâmpago (impacto + iluminação de nuvens)
+    const arcLight = new THREE.PointLight(0x7dd3fc, 0, 22);
+    arcLight.position.set(0, 2.2, 0);
     scene.add(arcLight);
+
+    const skyLightningLight = new THREE.DirectionalLight(0xbae6fd, 0);
+    skyLightningLight.position.set(-4, 14, 3);
+    scene.add(skyLightningLight);
 
     // Mesa T-Slot da Fresadora CNC
     const mesaMat = new THREE.MeshStandardMaterial({
-      color: 0x18202c,
-      metalness: 0.88,
-      roughness: 0.32,
+      color: 0x161e29,
+      metalness: 0.9,
+      roughness: 0.28,
       bumpMap: brushedTexture,
       bumpScale: 0.015
     });
@@ -130,19 +239,18 @@ function Ranking() {
     mesa.position.y = -0.75;
     scene.add(mesa);
 
-    // Ranhuras T-Slot na mesa
-    const slotMat = new THREE.MeshStandardMaterial({ color: 0x070a10, metalness: 0.6, roughness: 0.7 });
+    const slotMat = new THREE.MeshStandardMaterial({ color: 0x06090f, metalness: 0.6, roughness: 0.7 });
     for (let z = -3.6; z <= 3.6; z += 1.8) {
       const slot = new THREE.Mesh(new THREE.BoxGeometry(14.02, 0.08, 0.22), slotMat);
       slot.position.set(0, -0.48, z);
       scene.add(slot);
     }
 
-    // Bloco de Aço Usinado (Matriz / Molde)
+    // Bloco de Aço Usinado
     const acoMat = new THREE.MeshStandardMaterial({
       color: 0x94a3b8,
-      metalness: 0.94,
-      roughness: 0.22,
+      metalness: 0.95,
+      roughness: 0.2,
       bumpMap: brushedTexture,
       bumpScale: 0.02,
       roughnessMap: brushedTexture
@@ -151,11 +259,10 @@ function Ranking() {
     bloco.position.y = -0.05;
     scene.add(bloco);
 
-    // Cavidade usinada escurecida no topo do bloco
     const cavidadeMat = new THREE.MeshStandardMaterial({
       color: 0x475569,
-      metalness: 0.92,
-      roughness: 0.16,
+      metalness: 0.93,
+      roughness: 0.15,
       bumpMap: brushedTexture,
       bumpScale: 0.01
     });
@@ -163,7 +270,7 @@ function Ranking() {
     cavidade.position.y = 0.39;
     scene.add(cavidade);
 
-    // Conjunto Spindle + Cone BT40 + Fresa Helicoidal de Metal Duro (TiAlN)
+    // Conjunto Spindle + Cone BT40 + Fresa Helicoidal TiAlN
     const spindleGroup = new THREE.Group();
     spindleGroup.position.set(0, 0.42, 0);
     scene.add(spindleGroup);
@@ -174,7 +281,6 @@ function Ranking() {
       roughness: 0.24
     });
 
-    // Cone e pinça ER32
     const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.46, 1.3, 32), holderMat);
     cone.position.y = 2.45;
     spindleGroup.add(cone);
@@ -183,7 +289,6 @@ function Ranking() {
     porca.position.y = 1.6;
     spindleGroup.add(porca);
 
-    // Corpo da Fresa (Revestimento TiAlN bronze/grafite)
     const fresaMat = new THREE.MeshStandardMaterial({
       color: 0xb48a5a,
       emissive: 0x291505,
@@ -196,7 +301,6 @@ function Ranking() {
     fresaCore.position.y = 0.72;
     spindleGroup.add(fresaCore);
 
-    // 4 Hélices cortantes 3D reais ao redor da fresa
     const fluteMat = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
       metalness: 0.98,
@@ -219,11 +323,11 @@ function Ranking() {
     }
 
     // -----------------------------------------------------------------------
-    // PARTÍCULAS 3D: FAÍSCAS INCANDESCENTES COM COLISÃO NA MESA E CAVACOS 3D
+    // FAÍSCAS 3D E CAVACOS METÁLICOS 3D
     // -----------------------------------------------------------------------
-    const MAX_SPARKS_3D = 160;
+    const MAX_SPARKS_3D = 220;
     const sparkGeo = new THREE.BufferGeometry();
-    const sparkPositions = new Float32Array(MAX_SPARKS_3D * 6); // 2 vértices por rastro
+    const sparkPositions = new Float32Array(MAX_SPARKS_3D * 6);
     const sparkColors = new Float32Array(MAX_SPARKS_3D * 6);
     sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPositions, 3));
     sparkGeo.setAttribute('color', new THREE.BufferAttribute(sparkColors, 3));
@@ -244,25 +348,24 @@ function Ranking() {
     }));
     let sparkCursor = 0;
 
-    const spawnSparks3D = (ox, oy, oz, count = 14) => {
+    const spawnSparks3D = (ox, oy, oz, count = 16) => {
       for (let i = 0; i < count; i++) {
         const s = sparksData[sparkCursor];
         sparkCursor = (sparkCursor + 1) % MAX_SPARKS_3D;
         const angle = Math.random() * Math.PI * 2;
-        const speed = 0.06 + Math.random() * 0.16;
+        const speed = 0.07 + Math.random() * 0.19;
         s.x = ox + (Math.random() - 0.5) * 0.15;
         s.y = oy + 0.04;
         s.z = oz + (Math.random() - 0.5) * 0.15;
         s.vx = Math.cos(angle) * speed;
-        s.vy = 0.05 + Math.random() * 0.14;
+        s.vy = 0.06 + Math.random() * 0.17;
         s.vz = Math.sin(angle) * speed;
         s.life = 0;
-        s.maxLife = 22 + Math.floor(Math.random() * 28);
+        s.maxLife = 24 + Math.floor(Math.random() * 32);
       }
     };
 
-    // InstancedMesh 3D de Cavacos Metálicos Curvos
-    const CHIP_COUNT = 45;
+    const CHIP_COUNT = 48;
     const chipCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.08, 0, 0),
       new THREE.Vector3(-0.04, 0.06, 0.03),
@@ -283,84 +386,195 @@ function Ranking() {
       x: (Math.random() - 0.5) * 4,
       y: 0.45 + Math.random() * 2.5,
       z: (Math.random() - 0.5) * 3,
-      vx: (Math.random() - 0.5) * 0.03,
+      vx: (Math.random() - 0.5) * 0.035,
       vy: -(0.012 + Math.random() * 0.02),
-      vz: (Math.random() - 0.5) * 0.03,
+      vz: (Math.random() - 0.5) * 0.035,
       rx: Math.random() * Math.PI,
       ry: Math.random() * Math.PI,
       rz: Math.random() * Math.PI,
-      vrx: (Math.random() - 0.5) * 0.12,
-      vry: (Math.random() - 0.5) * 0.12
+      vrx: (Math.random() - 0.5) * 0.14,
+      vry: (Math.random() - 0.5) * 0.14
     }));
 
-    // Raio 3D de Eletroerosão / Arco Voltaico
-    const ARC_SEGMENTS = 16;
-    const arcGeo = new THREE.BufferGeometry();
-    const arcPositions = new Float32Array((ARC_SEGMENTS + 1) * 3);
-    arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPositions, 3));
-    const arcMat = new THREE.LineBasicMaterial({
-      color: 0x7dd3fc,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending
-    });
-    const arcLine = new THREE.Line(arcGeo, arcMat);
-    scene.add(arcLine);
+    // -----------------------------------------------------------------------
+    // RAIOS 3D MULTI-RAMIFICADOS (TRONCO PRINCIPAL + 4 RAMIFICAÇÕES)
+    // -----------------------------------------------------------------------
+    const BOLT_COUNT = 5;
+    const BOLT_SEGMENTS = 18;
+    const boltMeshes = [];
+    const boltGeos = [];
+    const boltMats = [];
+
+    for (let b = 0; b < BOLT_COUNT; b++) {
+      const geo = new THREE.BufferGeometry();
+      const pos = new Float32Array((BOLT_SEGMENTS + 1) * 3);
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: b === 0 ? 0xffffff : 0x38bdf8,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending
+      });
+      const line = new THREE.Line(geo, mat);
+      scene.add(line);
+      boltGeos.push(geo);
+      boltMats.push(mat);
+      boltMeshes.push(line);
+    }
 
     // -----------------------------------------------------------------------
-    // 2. CAMADA 2D ÓPTICA (LENS FLARE, CLARÕES E BRILHO DE CÂMERA)
+    // 2. CAMADA 2D DE TEMPESTADE (RAIOS NO CÉU, CLARÕES E CHUVA COM VENTO)
     // -----------------------------------------------------------------------
     const ctx2D = canvas2D.getContext('2d');
     canvas2D.width = width;
     canvas2D.height = height;
 
-    let flash2D = { alpha: 0, x: width * 0.5, y: height * 0.45, color: '56, 189, 248' };
-    const ember2D = Array.from({ length: 32 }, () => ({
+    let flash2D = { alpha: 0, x: width * 0.5, y: height * 0.35, color: '125, 211, 252', skyFlash: 0 };
+    const skyBolts2D = [];
+
+    // Partículas de chuva inclinada pelo vento da tempestade
+    const rainDrops = Array.from({ length: 95 }, () => ({
+      x: Math.random() * (width + 200),
+      y: Math.random() * height,
+      len: 14 + Math.random() * 22,
+      speed: 13 + Math.random() * 11,
+      alpha: 0.08 + Math.random() * 0.16
+    }));
+
+    const ember2D = Array.from({ length: 30 }, () => ({
       x: Math.random() * width,
       y: Math.random() * height,
       r: 1 + Math.random() * 2.2,
-      vx: (Math.random() - 0.5) * 0.6,
-      vy: -(0.3 + Math.random() * 0.9),
-      alpha: 0.2 + Math.random() * 0.6,
-      hot: Math.random() > 0.35
+      vx: -0.4 + (Math.random() - 0.5) * 0.6,
+      vy: -(0.35 + Math.random() * 0.9),
+      alpha: 0.25 + Math.random() * 0.6,
+      hot: Math.random() > 0.4
     }));
 
-    const triggerElectricArc = (tx, ty, tz) => {
-      const startX = tx + (Math.random() - 0.5) * 1.4;
-      const startY = ty + 2.4;
-      const startZ = tz + (Math.random() - 0.5) * 1.4;
-
-      const posAttr = arcLine.geometry.attributes.position;
-      for (let i = 0; i <= ARC_SEGMENTS; i++) {
-        const t = i / ARC_SEGMENTS;
-        const jitter = i === 0 || i === ARC_SEGMENTS ? 0 : 0.28;
-        posAttr.setXYZ(
-          i,
-          startX + (tx - startX) * t + (Math.random() - 0.5) * jitter,
-          startY + (ty - startY) * t + (Math.random() - 0.5) * jitter,
-          startZ + (tz - startZ) * t + (Math.random() - 0.5) * jitter
-        );
-      }
-      posAttr.needsUpdate = true;
-
-      const isWarm = Math.random() > 0.6;
-      arcMat.color.setHex(isWarm ? 0xfef08a : 0x38bdf8);
-      arcMat.opacity = 1;
-
-      arcLight.color.setHex(isWarm ? 0xfbbf24 : 0x38bdf8);
-      arcLight.position.set(tx, ty + 0.5, tz);
-      arcLight.intensity = 9;
-
-      // Projeta ponto 3D para a tela 2D para gerar o clarão óptico exato
-      const proj = new THREE.Vector3(tx, ty, tz).project(camera);
-      flash2D = {
-        alpha: 0.35,
-        x: (proj.x * 0.5 + 0.5) * width,
-        y: (-(proj.y * 0.5) + 0.5) * height,
-        color: isWarm ? '251, 191, 36' : '56, 189, 248'
+    // Gera um raio 2D ramificado realista no céu escuro
+    const gerarRaio2D = (startX, startY, endX, endY, intensidade = 1) => {
+      const construirRamo = (x1, y1, x2, y2, passos, deslocamento) => {
+        const pts = [{ x: x1, y: y1 }];
+        for (let i = 1; i <= passos; i++) {
+          const t = i / passos;
+          const jitter = i === passos ? 0 : (Math.random() - 0.5) * deslocamento;
+          pts.push({
+            x: x1 + (x2 - x1) * t + jitter,
+            y: y1 + (y2 - y1) * t + (Math.random() - 0.5) * (deslocamento * 0.25)
+          });
+        }
+        return pts;
       };
 
-      spawnSparks3D(tx, ty, tz, 28);
+      const tronco = construirRamo(startX, startY, endX, endY, 14, 95);
+      const ramos = [tronco];
+
+      // Adiciona 3 a 4 ramificações secundárias saindo do tronco principal
+      const numRamos = 3 + Math.floor(Math.random() * 2);
+      for (let r = 0; r < numRamos; r++) {
+        const idxOrigem = 2 + Math.floor(Math.random() * (tronco.length - 5));
+        const origem = tronco[idxOrigem];
+        const dirX = (Math.random() - 0.5) * 240;
+        const dirY = 80 + Math.random() * 170;
+        ramos.push(construirRamo(origem.x, origem.y, origem.x + dirX, origem.y + dirY, 7, 45));
+      }
+
+      skyBolts2D.push({
+        ramos,
+        alpha: intensidade,
+        corGlow: Math.random() > 0.72 ? '#FDE047' : '#38BDF8'
+      });
+    };
+
+    let cameraShake = 0;
+    let reStrikeQueue = []; // Agenda estroboscópica de re-descargas do mesmo raio
+
+    const dispararTempestade = (tx, ty, tz, comTrovao = true) => {
+      const isWarm = Math.random() > 0.75;
+      const corHex = isWarm ? 0xfef08a : 0x7dd3fc;
+      const corRgb = isWarm ? '253, 224, 71' : '125, 211, 252';
+
+      // 1. Constrói tronco principal 3D + 4 ramificações 3D
+      const topX = tx + (Math.random() - 0.5) * 2.2;
+      const topY = ty + 3.8;
+      const topZ = tz + (Math.random() - 0.5) * 2.2;
+
+      const mainPoints = [];
+      for (let i = 0; i <= BOLT_SEGMENTS; i++) {
+        const t = i / BOLT_SEGMENTS;
+        const jitter = i === 0 || i === BOLT_SEGMENTS ? 0 : 0.36;
+        mainPoints.push(new THREE.Vector3(
+          topX + (tx - topX) * t + (Math.random() - 0.5) * jitter,
+          topY + (ty - topY) * t + (Math.random() - 0.5) * jitter * 0.5,
+          topZ + (tz - topZ) * t + (Math.random() - 0.5) * jitter
+        ));
+      }
+
+      // Atualiza tronco 3D (índice 0)
+      const mainPosAttr = boltGeos[0].attributes.position;
+      mainPoints.forEach((p, idx) => mainPosAttr.setXYZ(idx, p.x, p.y, p.z));
+      mainPosAttr.needsUpdate = true;
+      boltMats[0].color.setHex(0xffffff);
+      boltMats[0].opacity = 1;
+
+      // Atualiza ramificações 3D (índices 1 a 4)
+      for (let b = 1; b < BOLT_COUNT; b++) {
+        const splitIdx = 3 + Math.floor(Math.random() * (BOLT_SEGMENTS - 6));
+        const origin = mainPoints[splitIdx];
+        const endBranch = new THREE.Vector3(
+          origin.x + (Math.random() - 0.5) * 2.1,
+          Math.max(0.42, origin.y - (0.8 + Math.random() * 1.4)),
+          origin.z + (Math.random() - 0.5) * 2.1
+        );
+
+        const bPosAttr = boltGeos[b].attributes.position;
+        for (let i = 0; i <= BOLT_SEGMENTS; i++) {
+          const t = i / BOLT_SEGMENTS;
+          const jit = i === 0 ? 0 : 0.22;
+          bPosAttr.setXYZ(
+            i,
+            origin.x + (endBranch.x - origin.x) * t + (Math.random() - 0.5) * jit,
+            origin.y + (endBranch.y - origin.y) * t + (Math.random() - 0.5) * jit,
+            origin.z + (endBranch.z - origin.z) * t + (Math.random() - 0.5) * jit
+          );
+        }
+        bPosAttr.needsUpdate = true;
+        boltMats[b].color.setHex(corHex);
+        boltMats[b].opacity = 0.95;
+      }
+
+      // 2. Iluminação intensa da cena 3D e tremor da câmera
+      arcLight.color.setHex(corHex);
+      arcLight.position.set(tx, ty + 0.6, tz);
+      arcLight.intensity = 18;
+
+      skyLightningLight.color.setHex(corHex);
+      skyLightningLight.intensity = 6.5;
+
+      scene.fog.color.copy(stormFogColor);
+      cameraShake = Math.max(cameraShake, 0.16);
+
+      // 3. Projeta clarão 2D + gera raio ramificado no horizonte
+      const proj = new THREE.Vector3(tx, ty, tz).project(camera);
+      const screenX = (proj.x * 0.5 + 0.5) * width;
+      const screenY = (-(proj.y * 0.5) + 0.5) * height;
+
+      flash2D = {
+        alpha: 0.58,
+        x: screenX,
+        y: screenY,
+        color: corRgb,
+        skyFlash: 0.32
+      };
+
+      const skyX = width * (0.12 + Math.random() * 0.76);
+      gerarRaio2D(skyX, 0, skyX + (Math.random() - 0.5) * 260, height * (0.35 + Math.random() * 0.35), 1.0);
+
+      spawnSparks3D(tx, ty, tz, 36);
+
+      if (comTrovao) {
+        tocarTrovaoProcedural(0.85 + Math.random() * 0.35);
+      }
     };
 
     // -----------------------------------------------------------------------
@@ -373,40 +587,75 @@ function Ranking() {
       tick++;
       const time = tick * 0.016;
 
-      // Movimento de interpolação CNC no bolso da matriz
+      // Movimento de interpolação CNC
       const toolX = Math.sin(time * 0.85) * 1.15;
       const toolZ = Math.cos(time * 0.6) * 0.68;
       spindleGroup.position.x = toolX;
       spindleGroup.position.z = toolZ;
-      spindleGroup.rotation.y += 0.32; // Alta rotação do spindle
+      spindleGroup.rotation.y += 0.34;
 
-      // Câmera orbital suave
-      camera.position.x = 4.6 + Math.sin(time * 0.18) * 0.9;
-      camera.position.y = 3.2 + Math.cos(time * 0.22) * 0.35;
+      // Câmera orbital + tremor de impacto de trovão
+      const baseCamX = 4.6 + Math.sin(time * 0.18) * 0.9;
+      const baseCamY = 3.2 + Math.cos(time * 0.22) * 0.35;
+      const baseCamZ = 5.6;
+
+      if (cameraShake > 0.001) {
+        camera.position.set(
+          baseCamX + (Math.random() - 0.5) * cameraShake,
+          baseCamY + (Math.random() - 0.5) * cameraShake,
+          baseCamZ + (Math.random() - 0.5) * cameraShake
+        );
+        cameraShake *= 0.89;
+      } else {
+        camera.position.set(baseCamX, baseCamY, baseCamZ);
+      }
       camera.lookAt(0, 0.25, 0);
 
-      // Luz da zona de corte oscilando
+      // Luz da ponta de corte
       cuttingLight.position.set(toolX, 0.52, toolZ);
-      cuttingLight.intensity = 2.8 + Math.sin(tick * 0.9) * 1.2 + Math.random() * 1.4;
+      cuttingLight.intensity = 3.0 + Math.sin(tick * 0.9) * 1.2 + Math.random() * 1.5;
 
-      if (tick % 4 === 0) {
-        spawnSparks3D(toolX, 0.42, toolZ, 5);
+      if (tick % 3 === 0) {
+        spawnSparks3D(toolX, 0.42, toolZ, 6);
       }
 
-      if (tick % 145 === 0 && Math.random() > 0.2) {
-        triggerElectricArc(toolX, 0.42, toolZ);
+      // Dispara rajadas de tempestade (com re-descargas estroboscópicas!)
+      if (tick === 35 || (tick % 110 === 0 && Math.random() > 0.12)) {
+        dispararTempestade(toolX, 0.42, toolZ, true);
+        // Agenda 2 re-clarões rápidos (efeito relâmpago duplo/triplo)
+        reStrikeQueue.push(tick + 6, tick + 14);
       }
 
-      // Atenuação do arco elétrico
-      if (arcMat.opacity > 0.01) {
-        arcMat.opacity *= 0.86;
-        arcLight.intensity *= 0.84;
+      if (reStrikeQueue.includes(tick)) {
+        reStrikeQueue = reStrikeQueue.filter(t => t !== tick);
+        dispararTempestade(
+          toolX + (Math.random() - 0.5) * 0.6,
+          0.42,
+          toolZ + (Math.random() - 0.5) * 0.6,
+          false
+        );
+      }
+
+      // Atenuação suave das luzes e névoa da tempestade
+      for (let b = 0; b < BOLT_COUNT; b++) {
+        if (boltMats[b].opacity > 0.01) {
+          boltMats[b].opacity *= 0.83;
+        } else {
+          boltMats[b].opacity = 0;
+        }
+      }
+
+      if (arcLight.intensity > 0.05) {
+        arcLight.intensity *= 0.82;
+        skyLightningLight.intensity *= 0.80;
+        scene.fog.color.lerp(baseFogColor, 0.14);
       } else {
-        arcMat.opacity = 0;
         arcLight.intensity = 0;
+        skyLightningLight.intensity = 0;
+        scene.fog.color.copy(baseFogColor);
       }
 
-      // Atualiza faíscas 3D com física e quique no bloco de aço
+      // Atualiza faíscas 3D
       const sPos = sparkLines.geometry.attributes.position.array;
       const sCol = sparkLines.geometry.attributes.color.array;
       for (let i = 0; i < MAX_SPARKS_3D; i++) {
@@ -420,10 +669,9 @@ function Ranking() {
           s.x += s.vx;
           s.y += s.vy;
           s.z += s.vz;
-          s.vy -= 0.0085; // Gravidade
+          s.vy -= 0.0085;
           s.life++;
 
-          // Quique realista na superfície do bloco de aço (y = 0.41)
           if (s.y <= 0.41 && Math.abs(s.x) < 2.2 && Math.abs(s.z) < 1.6 && s.vy < 0) {
             s.y = 0.41;
             s.vy = -s.vy * 0.45;
@@ -439,7 +687,6 @@ function Ranking() {
           sPos[idx + 4] = s.y;
           sPos[idx + 5] = s.z;
 
-          // Transição térmica: branco-amarelo -> laranja -> vermelho
           const r = ratio;
           const g = ratio * ratio * 0.78;
           const b = ratio * ratio * ratio * 0.35;
@@ -486,32 +733,87 @@ function Ranking() {
 
       renderer.render(scene, camera);
 
-      // Renderiza camada 2D óptica (clarões + brasas flutuantes)
+      // ---------------------------------------------------------------------
+      // RENDERIZAÇÃO 2D DE TEMPESTADE (CLARÕES, RAIOS RAMIFICADOS E CHUVA)
+      // ---------------------------------------------------------------------
       ctx2D.clearRect(0, 0, width, height);
       ctx2D.globalCompositeOperation = 'lighter';
 
+      // Clarão atmosférico total no céu
+      if (flash2D.skyFlash > 0.004) {
+        ctx2D.fillStyle = `rgba(${flash2D.color}, ${flash2D.skyFlash})`;
+        ctx2D.fillRect(0, 0, width, height);
+        flash2D.skyFlash *= 0.82;
+      }
+
+      // Clarão radial + feixe óptico no ponto de descarga
       if (flash2D.alpha > 0.005) {
         const grad = ctx2D.createRadialGradient(
           flash2D.x, flash2D.y, 4,
-          flash2D.x, flash2D.y, Math.max(width, height) * 0.55
+          flash2D.x, flash2D.y, Math.max(width, height) * 0.65
         );
         grad.addColorStop(0, `rgba(${flash2D.color}, ${flash2D.alpha})`);
-        grad.addColorStop(0.35, `rgba(${flash2D.color}, ${flash2D.alpha * 0.35})`);
+        grad.addColorStop(0.35, `rgba(${flash2D.color}, ${flash2D.alpha * 0.4})`);
         grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx2D.fillStyle = grad;
         ctx2D.fillRect(0, 0, width, height);
 
-        // Feixe anamórfico horizontal do clarão
-        const streak = ctx2D.createLinearGradient(flash2D.x - 240, flash2D.y, flash2D.x + 240, flash2D.y);
+        const streak = ctx2D.createLinearGradient(flash2D.x - 320, flash2D.y, flash2D.x + 320, flash2D.y);
         streak.addColorStop(0, 'rgba(0,0,0,0)');
-        streak.addColorStop(0.5, `rgba(${flash2D.color}, ${flash2D.alpha * 0.85})`);
+        streak.addColorStop(0.5, `rgba(${flash2D.color}, ${flash2D.alpha * 0.9})`);
         streak.addColorStop(1, 'rgba(0,0,0,0)');
         ctx2D.fillStyle = streak;
-        ctx2D.fillRect(flash2D.x - 240, flash2D.y - 2, 480, 4);
+        ctx2D.fillRect(flash2D.x - 320, flash2D.y - 2.5, 640, 5);
 
-        flash2D.alpha *= 0.88;
+        flash2D.alpha *= 0.85;
       }
 
+      // Desenha raios 2D multi-ramificados no fundo
+      for (let i = skyBolts2D.length - 1; i >= 0; i--) {
+        const bolt = skyBolts2D[i];
+        bolt.alpha -= 0.065;
+        if (bolt.alpha <= 0) {
+          skyBolts2D.splice(i, 1);
+          continue;
+        }
+
+        bolt.ramos.forEach((pts, rIdx) => {
+          ctx2D.save();
+          ctx2D.beginPath();
+          ctx2D.moveTo(pts[0].x, pts[0].y);
+          for (let p = 1; p < pts.length; p++) {
+            ctx2D.lineTo(pts[p].x, pts[p].y);
+          }
+          ctx2D.strokeStyle = '#FFFFFF';
+          ctx2D.shadowColor = bolt.corGlow;
+          ctx2D.shadowBlur = rIdx === 0 ? 22 : 12;
+          ctx2D.globalAlpha = bolt.alpha * (rIdx === 0 ? 1 : 0.72);
+          ctx2D.lineWidth = rIdx === 0 ? 2.6 : 1.3;
+          ctx2D.lineJoin = 'round';
+          ctx2D.stroke();
+          ctx2D.restore();
+        });
+      }
+
+      // Chuva fina da tempestade iluminada pelos relâmpagos
+      const boostChuva = flash2D.skyFlash > 0.03 ? 2.4 : 1.0;
+      ctx2D.lineWidth = 1;
+      for (let i = 0; i < rainDrops.length; i++) {
+        const d = rainDrops[i];
+        d.x -= d.speed * 0.28;
+        d.y += d.speed;
+        if (d.y > height) {
+          d.y = -20;
+          d.x = Math.random() * (width + 200);
+        }
+        ctx2D.beginPath();
+        ctx2D.moveTo(d.x, d.y);
+        ctx2D.lineTo(d.x + d.len * 0.28, d.y - d.len);
+        ctx2D.strokeStyle = `rgba(148, 197, 253, ${Math.min(0.45, d.alpha * boostChuva)})`;
+        ctx2D.stroke();
+      }
+
+      // Brasas e partículas de calor
       for (let i = 0; i < ember2D.length; i++) {
         const e = ember2D[i];
         e.x += e.vx + Math.sin(time + i) * 0.2;
@@ -562,8 +864,8 @@ function Ranking() {
       sparkMat.dispose();
       chipGeo.dispose();
       chipMat.dispose();
-      arcGeo.dispose();
-      arcMat.dispose();
+      boltGeos.forEach(g => g.dispose());
+      boltMats.forEach(m => m.dispose());
       renderer.dispose();
     };
   }, []);
@@ -671,9 +973,9 @@ function Ranking() {
     });
 
   return (
-    <div style={{ backgroundColor: '#05070B', minHeight: '100vh', color: '#F8FAFC', fontFamily: "'Inter', sans-serif", paddingBottom: '115px', position: 'relative', overflowX: 'hidden' }}>
+    <div style={{ backgroundColor: '#04070D', minHeight: '100vh', color: '#F8FAFC', fontFamily: "'Inter', sans-serif", paddingBottom: '115px', position: 'relative', overflowX: 'hidden' }}>
       
-      {/* CENA 3D WEBGL (FRESADORA, BLOCO DE AÇO, FAÍSCAS E ARCOS) */}
+      {/* CENA 3D WEBGL (FRESADORA, BLOCO DE AÇO, FAÍSCAS E RAIOS 3D) */}
       <div
         ref={threeContainerRef}
         style={{
@@ -684,7 +986,7 @@ function Ranking() {
         }}
       />
 
-      {/* CAMADA 2D ÓPTICA (CLARÕES ANAMÓRFICOS E PARTÍCULAS DE CALOR) */}
+      {/* CAMADA 2D ÓPTICA (TEMPESTADE, RAIOS RAMIFICADOS, CLARÕES E CHUVA) */}
       <canvas
         ref={canvas2DRef}
         style={{
@@ -695,12 +997,12 @@ function Ranking() {
         }}
       />
 
-      {/* VINHETA DE CONTRASTE PARA LEITURA DOS CARTÕES */}
+      {/* VINHETA DE CONTRASTE */}
       <div
         style={{
           position: 'fixed',
           inset: 0,
-          background: 'radial-gradient(circle at 50% 42%, rgba(5, 7, 11, 0.18) 0%, rgba(5, 7, 11, 0.78) 100%)',
+          background: 'radial-gradient(circle at 50% 42%, rgba(4, 7, 13, 0.14) 0%, rgba(4, 7, 13, 0.78) 100%)',
           pointerEvents: 'none',
           zIndex: 1
         }}
@@ -710,7 +1012,7 @@ function Ranking() {
       <div style={{ position: 'relative', zIndex: 2 }}>
         
         {/* BARRA SUPERIOR */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '24px', maxWidth: '860px', margin: '0 auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '24px', maxWidth: '860px', margin: '0 auto', gap: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <div style={{ backgroundColor: 'rgba(255,255,255,0.92)', padding: '5px 10px', borderRadius: '10px', display: 'flex', alignItems: 'center' }}>
               <img src="/logo-cecdr.png" alt="CECDR" style={{ height: '26px', objectFit: 'contain' }} />
@@ -724,12 +1026,37 @@ function Ranking() {
               </span>
             </div>
           </div>
-          <button
-            onClick={handleLogout}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(8px)', border: '1px solid rgba(248, 113, 113, 0.4)', color: '#FCA5A5', padding: '8px 14px', borderRadius: '10px', fontWeight: '700', fontSize: '13px', cursor: 'pointer' }}
-          >
-            <LogOut size={16} /> Sair
-          </button>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <button
+              onClick={alternarSom}
+              title={somAtivo ? 'Silenciar trovões' : 'Ativar som da tempestade'}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                backgroundColor: somAtivo ? 'rgba(56, 189, 248, 0.16)' : 'rgba(15, 23, 42, 0.75)',
+                backdropFilter: 'blur(8px)',
+                border: somAtivo ? '1px solid rgba(56, 189, 248, 0.45)' : '1px solid rgba(100, 116, 139, 0.4)',
+                color: somAtivo ? '#7DD3FC' : '#94A3B8',
+                padding: '8px 12px',
+                borderRadius: '10px',
+                fontWeight: '700',
+                fontSize: '12px',
+                cursor: 'pointer'
+              }}
+            >
+              {somAtivo ? <Volume2 size={16} /> : <VolumeX size={16} />}
+              <span>{somAtivo ? 'Som' : 'Mudo'}</span>
+            </button>
+
+            <button
+              onClick={handleLogout}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(8px)', border: '1px solid rgba(248, 113, 113, 0.4)', color: '#FCA5A5', padding: '8px 14px', borderRadius: '10px', fontWeight: '700', fontSize: '13px', cursor: 'pointer' }}
+            >
+              <LogOut size={16} /> Sair
+            </button>
+          </div>
         </div>
 
         <div style={{ padding: '0 24px', maxWidth: '820px', margin: '0 auto' }}>
