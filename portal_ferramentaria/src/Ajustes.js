@@ -289,6 +289,19 @@ const baixarRelatorioEstoque = async () => {
     } catch (error) { alert(error.response?.data?.error || 'Erro ao cadastrar aluno.'); }
   };
 
+  const editarAluno = async (aluno) => {
+    const novoNome = window.prompt("Digite o novo nome do aluno:", aluno.nome);
+    if (!novoNome || novoNome.trim() === "" || novoNome.trim() === aluno.nome) return;
+    try {
+      await axios.put(`https://gestao-ferramentaria.onrender.com/api/operadores/${aluno.id}`, {
+        nome: novoNome.trim()
+      });
+      carregarAlunosDoBanco();
+    } catch (error) {
+      alert(error.response?.data?.error || 'Erro ao atualizar o nome do aluno.');
+    }
+  };
+
   const deletarAluno = async (id) => {
     if (!window.confirm('Tem certeza que deseja remover este crachá?')) return;
     try { await axios.delete(`https://gestao-ferramentaria.onrender.com/api/operadores/${id}`); carregarAlunosDoBanco(); } catch (error) { alert('Erro ao excluir aluno.'); }
@@ -638,7 +651,10 @@ const baixarRelatorioEstoque = async () => {
                           <span style={{ fontWeight: '700', color: '#0284C7', marginRight: '16px' }}>#{aluno.id}</span>
                           <span style={{ fontWeight: '600', color: '#374151', fontSize: '15px' }}>{aluno.nome}</span>
                         </div>
-                        <button onClick={() => deletarAluno(aluno.id)} style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: '4px' }}><Trash2 size={20} /></button>
+                        <div style={{ display: 'flex', gap: '12px' }}>
+                          <button onClick={() => editarAluno(aluno)} style={{ background: 'none', border: 'none', color: '#EA580C', cursor: 'pointer', padding: '4px' }} title="Editar Nome"><Edit2 size={20} /></button>
+                          <button onClick={() => deletarAluno(aluno.id)} style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: '4px' }} title="Apagar"><Trash2 size={20} /></button>
+                        </div>
                       </div>
                     ))}
                   </div>
