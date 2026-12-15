@@ -1,4 +1,3 @@
-
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
@@ -23,8 +22,12 @@ function Login() {
         : { tipo: 'professor', senha };
 
       const res = await axios.post('https://gestao-ferramentaria.onrender.com/api/auth/login', payload);
-      
-      localStorage.setItem('sessao_ferramentaria', JSON.stringify(res.data));
+
+      const dadosSessao = aba === 'professor'
+        ? { ...res.data, adminKey: res.data.adminKey || senha }
+        : res.data;
+
+      localStorage.setItem('sessao_ferramentaria', JSON.stringify(dadosSessao));
       navigate('/');
     } catch (err) {
       setErro(err.response?.data?.error || 'Erro ao conectar com o servidor.');
