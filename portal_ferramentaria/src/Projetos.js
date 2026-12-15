@@ -1,10 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { ChevronLeft, Home, Bell, LayoutGrid, BarChart2, Settings, AlertTriangle, CheckCircle2, Trash2, Undo2, Monitor, Play, Square, X, Sparkles, FolderPlus } from 'lucide-react';
+import { ChevronLeft, Home, Bell, LayoutGrid, BarChart2, Settings, AlertTriangle, CheckCircle2, Trash2, Undo2, Monitor, Play, Square, X, Sparkles, FolderPlus, LogOut, Package, Trophy } from 'lucide-react';
 
 function Projetos() {
   const navigate = useNavigate();
+
+  // Leitura da sessão de login
+  const sessao = JSON.parse(localStorage.getItem('sessao_ferramentaria') || '{}');
+  const isProfessor = sessao.perfil === 'professor';
+  const isAluno = sessao.perfil === 'aluno';
+
   const [projetos, setProjetos] = useState([]);
   
   const [novoProjeto, setNovoProjeto] = useState('');
@@ -15,10 +21,17 @@ function Projetos() {
   const [mensagemErro, setMensagemErro] = useState(null);
   const [mensagemSucesso, setMensagemSucesso] = useState(null);
 
-  // Estados do Modal de Limpeza (Atalho 5S)
+  // Estados do Modal de Limpeza (Atalho 5S) - Já preenche o crachá se for aluno
   const [modalLimpeza, setModalLimpeza] = useState(false);
-  const [idAlunoLimpeza, setIdAlunoLimpeza] = useState('');
+  const [idAlunoLimpeza, setIdAlunoLimpeza] = useState(
+    isAluno && sessao?.usuario?.id ? String(sessao.usuario.id) : ''
+  );
   const [carregandoLimpeza, setCarregandoLimpeza] = useState(false);
+
+  const handleLogout = () => {
+    localStorage.removeItem('sessao_ferramentaria');
+    navigate('/login');
+  };
 
   const carregarProjetos = () => {
     axios.get('https://gestao-ferramentaria.onrender.com/api/projetos')
@@ -104,7 +117,8 @@ function Projetos() {
   };
 
   const handleAcaoLimpeza = async (acao) => {
-    if (!idAlunoLimpeza) return alert("Digite o ID do seu crachá!");
+    const crachaFinal = isAluno && sessao?.usuario?.id ? sessao.usuario.id : idAlunoLimpeza;
+    if (!crachaFinal) return alert("Digite o ID do seu crachá!");
     setCarregandoLimpeza(true);
 
     try {
@@ -116,18 +130,18 @@ function Projetos() {
 
       if (acao === 'iniciar') {
         await axios.post('https://gestao-ferramentaria.onrender.com/api/apontamentos/iniciar', {
-          processo_id: processoId, operador_id: idAlunoLimpeza
+          processo_id: processoId, operador_id: crachaFinal
         });
         alert("✅ Bom trabalho! Seu tempo de Organização/Limpeza começou a rodar.");
       } else {
         await axios.put('https://gestao-ferramentaria.onrender.com/api/apontamentos/finalizar', {
-          processo_id: processoId, operador_id: idAlunoLimpeza, ocorrencia: "Apontamento Rápido de 5S / Limpeza Concluído"
+          processo_id: processoId, operador_id: crachaFinal, ocorrencia: "Apontamento Rápido de 5S / Limpeza Concluído"
         });
         alert("🛑 Tempo de Limpeza finalizado e salvo no sistema com sucesso!");
       }
       
       setModalLimpeza(false);
-      setIdAlunoLimpeza('');
+      if (!isAluno) setIdAlunoLimpeza('');
     } catch (error) {
       alert("❌ Erro: Verifique se o seu Crachá está correto, ou se você já possui outra máquina rodando no seu nome.");
     }
@@ -141,11 +155,23 @@ function Projetos() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '24px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <img src="/logo-cecdr.png" alt="CECDR" style={{ height: '32px', objectFit: 'contain' }} />
-          <h1 style={{ fontSize: '20px', fontWeight: '700', color: '#111827', margin: 0, marginLeft: '8px' }}>Projetos - Construtor de Estampos de Corte, Dobra e Repuxo</h1>
+          <div>
+            <h1 style={{ fontSize: '20px', fontWeight: '700', color: '#111827', margin: 0, marginLeft: '8px' }}>Projetos - Construtor de Estampos de Corte, Dobra e Repuxo</h1>
+            {sessao?.usuario?.nome && (
+              <span style={{ fontSize: '12px', color: '#6B7280', marginLeft: '8px', fontWeight: '600' }}>
+                Logado como: {sessao.usuario.nome} {isAluno ? `(#${sessao.usuario.id})` : '(Administrador)'}
+              </span>
+            )}
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: '16px' }}>
-          <button onClick={() => navigate('/')} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}><Home size={24} color="#111827" /></button>
-          <button onClick={() => navigate('/notificacoes')} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}><Bell size={24} color="#111827" /></button>
+        <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+          <button onClick={() => navigate('/')} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }} title="Início"><Home size={24} color="#111827" /></button>
+          {isProfessor && (
+            <button onClick={() => navigate('/notificacoes')} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }} title="Notificações"><Bell size={24} color="#111827" /></button>
+          )}
+          <button onClick={handleLogout} style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'none', border: 'none', color: '#DC2626', fontWeight: '600', fontSize: '14px', cursor: 'pointer', padding: 0 }} title="Sair">
+            <LogOut size={20} /> Sair
+          </button>
         </div>
       </div>
 
@@ -164,8 +190,7 @@ function Projetos() {
             alignItems: 'center', 
             justifyContent: 'space-between', 
             boxShadow: '0 4px 15px rgba(15, 118, 110, 0.2)',
-            transition: 'transform 0.2s',
-            ':hover': { transform: 'scale(1.01)' }
+            transition: 'transform 0.2s'
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
@@ -187,8 +212,6 @@ function Projetos() {
         
         {/* LISTA DE PROJETOS */}
         {projetos.map((proj) => {
-          
-          // O CÁLCULO DEVE FICAR AQUI DENTRO DO MAP! 
           const total = Number(proj.total_processos) || 0;
           const concluidos = Number(proj.processos_concluidos) || 0;
           let percentagem = 0;
@@ -230,14 +253,17 @@ function Projetos() {
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: '12px' }}>
-                   {proj.status === 'Concluído' ? (
-                     <button onClick={(e) => handleAlterarStatus(proj.projeto_id, 'Em Execução', e)} title="Reabrir Projeto" style={{ background: 'none', border: 'none', color: '#D97706', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}><Undo2 size={24} /></button>
-                   ) : (
-                     <button onClick={(e) => handleAlterarStatus(proj.projeto_id, 'Concluído', e)} title="Marcar como Concluído" style={{ background: 'none', border: 'none', color: '#16A34A', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}><CheckCircle2 size={24} /></button>
-                   )}
-                   <button onClick={(e) => handleDeletar(proj.projeto_id, e)} title="Apagar Projeto" style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}><Trash2 size={24} /></button>
-                </div>
+                {/* BOTÕES ADMINISTRATIVOS (APENAS PROFESSOR) */}
+                {isProfessor && (
+                  <div style={{ display: 'flex', gap: '12px' }}>
+                     {proj.status === 'Concluído' ? (
+                       <button onClick={(e) => handleAlterarStatus(proj.projeto_id, 'Em Execução', e)} title="Reabrir Projeto" style={{ background: 'none', border: 'none', color: '#D97706', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}><Undo2 size={24} /></button>
+                     ) : (
+                       <button onClick={(e) => handleAlterarStatus(proj.projeto_id, 'Concluído', e)} title="Marcar como Concluído" style={{ background: 'none', border: 'none', color: '#16A34A', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}><CheckCircle2 size={24} /></button>
+                     )}
+                     <button onClick={(e) => handleDeletar(proj.projeto_id, e)} title="Apagar Projeto" style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center' }}><Trash2 size={24} /></button>
+                  </div>
+                )}
               </div>
 
               {/* BARRA DE PROGRESSO NO MEIO */}
@@ -290,10 +316,18 @@ function Projetos() {
               <button onClick={() => setModalLimpeza(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9CA3AF', padding: 0 }}><X size={24} /></button>
             </div>
             
-            <p style={{ fontSize: '14px', color: '#6B7280', marginBottom: '24px', lineHeight: '1.5' }}>Insira o seu crachá para iniciar ou encerrar o seu tempo gasto com organização e faxina.</p>
-
-            <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', color: '#374151', marginBottom: '8px' }}>ID do Aluno (Crachá)</label>
-            <input type="number" value={idAlunoLimpeza} onChange={(e) => setIdAlunoLimpeza(e.target.value)} placeholder="Ex: 20265" disabled={carregandoLimpeza} style={{ width: '100%', boxSizing: 'border-box', padding: '16px', border: '1px solid #D1D5DB', borderRadius: '12px', fontSize: '16px', outline: 'none', marginBottom: '24px', backgroundColor: '#FAFBFC', textAlign: 'center', fontWeight: '700' }} />
+            {isAluno ? (
+              <div style={{ backgroundColor: '#F0FDFA', border: '1px solid #99F6E4', padding: '14px', borderRadius: '12px', marginBottom: '24px', textAlign: 'center' }}>
+                <span style={{ display: 'block', fontSize: '12px', color: '#0F766E', fontWeight: '600' }}>Apontando como:</span>
+                <strong style={{ fontSize: '16px', color: '#115E59' }}>{sessao.usuario.nome} (#{sessao.usuario.id})</strong>
+              </div>
+            ) : (
+              <>
+                <p style={{ fontSize: '14px', color: '#6B7280', marginBottom: '24px', lineHeight: '1.5' }}>Insira o crachá do aluno para iniciar ou encerrar o tempo gasto com organização e faxina.</p>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', color: '#374151', marginBottom: '8px' }}>ID do Aluno (Crachá)</label>
+                <input type="number" value={idAlunoLimpeza} onChange={(e) => setIdAlunoLimpeza(e.target.value)} placeholder="Ex: 20265" disabled={carregandoLimpeza} style={{ width: '100%', boxSizing: 'border-box', padding: '16px', border: '1px solid #D1D5DB', borderRadius: '12px', fontSize: '16px', outline: 'none', marginBottom: '24px', backgroundColor: '#FAFBFC', textAlign: 'center', fontWeight: '700' }} />
+              </>
+            )}
             
             <div style={{ display: 'flex', gap: '12px' }}>
               <button onClick={() => handleAcaoLimpeza('iniciar')} disabled={carregandoLimpeza} style={{ flex: 1, padding: '16px', backgroundColor: '#0F766E', color: 'white', border: 'none', borderRadius: '14px', fontWeight: '700', fontSize: '14px', cursor: carregandoLimpeza ? 'wait' : 'pointer', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', opacity: carregandoLimpeza ? 0.7 : 1 }}>
@@ -309,12 +343,22 @@ function Projetos() {
         </div>
       )}
 
-      {/* MENU INFERIOR FIXO */}
+      {/* MENU INFERIOR FIXO (ADAPTADO POR PERFIL) */}
       <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, backgroundColor: '#FFFFFF', display: 'flex', justifyContent: 'space-around', padding: '16px 0 24px 0', borderTop: '1px solid #F3F4F6', zIndex: 10 }}>
-        <div onClick={() => navigate('/')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#111827', cursor: 'pointer' }}><LayoutGrid size={24} color="#111827" /><span style={{ fontSize: '10px', fontWeight: '700' }}>PAINEL</span></div>
-        <div onClick={() => navigate('/producao')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#9CA3AF', cursor: 'pointer' }}><BarChart2 size={24} /><span style={{ fontSize: '10px', fontWeight: '600' }}>PRODUÇÃO</span></div>
-        <div onClick={() => navigate('/dashboard')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#9CA3AF', cursor: 'pointer' }}><Monitor size={24} /><span style={{ fontSize: '10px', fontWeight: '600' }}>DASHBOARD</span></div>
-        <div onClick={() => navigate('/ajustes')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#9CA3AF', cursor: 'pointer' }}><Settings size={24} /><span style={{ fontSize: '10px', fontWeight: '600' }}>AJUSTES</span></div>
+        {isProfessor ? (
+          <>
+            <div onClick={() => navigate('/')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#111827', cursor: 'pointer' }}><LayoutGrid size={24} color="#111827" /><span style={{ fontSize: '10px', fontWeight: '700' }}>PAINEL</span></div>
+            <div onClick={() => navigate('/producao')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#9CA3AF', cursor: 'pointer' }}><BarChart2 size={24} /><span style={{ fontSize: '10px', fontWeight: '600' }}>PRODUÇÃO</span></div>
+            <div onClick={() => navigate('/dashboard')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#9CA3AF', cursor: 'pointer' }}><Monitor size={24} /><span style={{ fontSize: '10px', fontWeight: '600' }}>DASHBOARD</span></div>
+            <div onClick={() => navigate('/ajustes')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#9CA3AF', cursor: 'pointer' }}><Settings size={24} /><span style={{ fontSize: '10px', fontWeight: '600' }}>AJUSTES</span></div>
+          </>
+        ) : (
+          <>
+            <div onClick={() => navigate('/')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#111827', cursor: 'pointer' }}><LayoutGrid size={24} color="#111827" /><span style={{ fontSize: '10px', fontWeight: '700' }}>PROJETOS</span></div>
+            <div onClick={() => navigate('/retirada-estoque')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#9CA3AF', cursor: 'pointer' }}><Package size={24} /><span style={{ fontSize: '10px', fontWeight: '600' }}>ESTOQUE</span></div>
+            <div onClick={() => navigate('/ranking')} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#9CA3AF', cursor: 'pointer' }}><Trophy size={24} /><span style={{ fontSize: '10px', fontWeight: '600' }}>RANKING</span></div>
+          </>
+        )}
       </div>
     </div>
   );

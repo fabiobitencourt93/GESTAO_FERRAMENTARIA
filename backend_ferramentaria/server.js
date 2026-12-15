@@ -1,3 +1,5 @@
+require('dotenv').config();
+
 const express = require('express');
 const cors = require('cors');
 const { Pool } = require('pg');
@@ -538,11 +540,6 @@ cron.schedule('0 16 * * *', async () => {
     } catch (error) { console.error('Erro no cron:', error); }
 }, { scheduled: true, timezone: "America/Sao_Paulo" });
 
-app.post('/api/auth/login', (req, res) => {
-    if (req.body.senha === (process.env.ADMIN_PASSWORD || '260817')) res.status(200).json({ message: 'OK' });
-    else res.status(401).json({ error: 'Senha incorreta' });
-});
-
 app.put('/api/projetos/:id/status', async (req, res) => {
     try {
         const result = await pool.query('UPDATE projetos SET status = $1, data_conclusao = COALESCE($2, data_conclusao) WHERE id = $3 RETURNING *', [req.body.status, req.body.data_conclusao || null, req.params.id]);
@@ -735,6 +732,231 @@ app.get('/api/estoque/movimentacoes', async (req, res) => {
         res.json(result.rows);
     } catch (err) { 
         res.status(500).json({ error: err.message }); 
+    }
+});
+
+// ==========================================
+// ROTA DE LOGIN UNIFICADA (PROFESSOR E ALUNO)
+// ==========================================
+app.post('/api/auth/login', async (req, res) => {
+    const { tipo, senha, cracha } = req.body;
+
+    // 1. LOGIN DO PROFESSOR
+    if (tipo === 'professor') {
+        const senhaCorreta = process.env.ADMIN_PASSWORD || 'sua_senha_atual';
+        if (senha === senhaCorreta) {
+            return res.json({
+                perfil: 'professor',
+                usuario: { id: 0, nome: 'Professor' }
+            });
+        }
+        return res.status(401).json({ error: 'Senha de professor incorreta.' });
+    }
+
+    // 2. LOGIN DO ALUNO (Pelo ID do Crachá)
+    if (tipo === 'aluno') {
+        try {
+            const result = await pool.query(
+                'SELECT id, nome, COALESCE(xp_acumulado, 0) AS xp FROM operadores WHERE id = $1',
+                [cracha]
+            );
+            if (result.rows.length === 0) {
+                return res.status(404).json({ error: 'Crachá não encontrado na turma atual.' });
+            }
+            return res.json({
+                perfil: 'aluno',
+                usuario: result.rows[0]
+            });
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    }
+
+    res.status(400).json({ error: 'Tipo de login inválido.' });
+});
+
+app.get('/api/ranking', async (req, res) => {
+    try {
+        const result = await pool.query(`
+            SELECT id, nome, COALESCE(xp_acumulado, 0) AS xp
+            FROM operadores
+            ORDER BY xp DESC, nome ASC
+        `);
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 1. LOGIN UNIFICADO (PROFESSOR E ALUNO)
+// ==========================================
+app.post('/api/auth/login', async (req, res) => {
+    const { tipo, senha, cracha } = req.body;
+
+    // Login do Professor (se tipo não vier, mantém compatibilidade com o login antigo)
+    if (!tipo || tipo === 'professor') {
+        const senhaCorreta = process.env.ADMIN_PASSWORD || 'sua_senha_atual';
+        if (senha === senhaCorreta) {
+            return res.json({
+                perfil: 'professor',
+                usuario: { id: 0, nome: 'Professor' }
+            });
+        }
+        return res.status(401).json({ error: 'Senha de professor incorreta.' });
+    }
+
+    // Login do Aluno (Crachá + Senha)
+    if (tipo === 'aluno') {
+        try {
+            const result = await pool.query(
+                'SELECT id, nome, senha, COALESCE(xp_acumulado, 0) AS xp FROM operadores WHERE id = $1',
+                [cracha]
+            );
+            if (result.rows.length === 0) {
+                return res.status(404).json({ error: 'Crachá não encontrado.' });
+            }
+            const aluno = result.rows[0];
+            if (String(aluno.senha) !== String(senha)) {
+                return res.status(401).json({ error: 'Senha incorreta.' });
+            }
+            return res.json({
+                perfil: 'aluno',
+                usuario: { id: aluno.id, nome: aluno.nome, xp: aluno.xp }
+            });
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    }
+
+    res.status(400).json({ error: 'Tipo de login inválido.' });
+});
+
+// ==========================================
+// 2. CADASTRAR ALUNO (COM SENHA INICIAL)
+// ==========================================
+// Na sua rota POST /api/operadores existente, inclua a coluna senha:
+app.post('/api/operadores', async (req, res) => {
+    const { id, nome, senha } = req.body;
+    const senhaFinal = senha && senha.trim() !== '' ? senha.trim() : '1234';
+    try {
+        const turma_id = await getTurmaAtiva();
+        await pool.query(
+            'INSERT INTO operadores (id, nome, senha, turma_id) VALUES ($1, $2, $3, $4)',
+            [id, nome, senhaFinal, turma_id]
+        );
+        res.json({ message: 'Aluno cadastrado com sucesso!' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 3. EDITAR NOME OU REDEFINIR SENHA DO ALUNO
+// ==========================================
+app.put('/api/operadores/:id', async (req, res) => {
+    const { id } = req.params;
+    const { nome, senha } = req.body;
+
+    try {
+        if (nome && senha) {
+            await pool.query('UPDATE operadores SET nome = $1, senha = $2 WHERE id = $3', [nome.trim(), senha.trim(), id]);
+        } else if (nome) {
+            await pool.query('UPDATE operadores SET nome = $1 WHERE id = $2', [nome.trim(), id]);
+        } else if (senha) {
+            await pool.query('UPDATE operadores SET senha = $1 WHERE id = $2', [senha.trim(), id]);
+        } else {
+            return res.status(400).json({ error: 'Nenhum dado enviado para atualização.' });
+        }
+        res.json({ message: 'Dados do aluno atualizados!' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 1. LOGIN UNIFICADO (PROFESSOR E ALUNO)
+// ==========================================
+app.post('/api/auth/login', async (req, res) => {
+    const { tipo, senha, cracha } = req.body;
+
+    // Login do Professor (se tipo não vier, mantém compatibilidade com o login antigo)
+    if (!tipo || tipo === 'professor') {
+        const senhaCorreta = process.env.ADMIN_PASSWORD || 'sua_senha_atual';
+        if (senha === senhaCorreta) {
+            return res.json({
+                perfil: 'professor',
+                usuario: { id: 0, nome: 'Professor' }
+            });
+        }
+        return res.status(401).json({ error: 'Senha de professor incorreta.' });
+    }
+
+    // Login do Aluno (Crachá + Senha)
+    if (tipo === 'aluno') {
+        try {
+            const result = await pool.query(
+                'SELECT id, nome, senha, COALESCE(xp_acumulado, 0) AS xp FROM operadores WHERE id = $1',
+                [cracha]
+            );
+            if (result.rows.length === 0) {
+                return res.status(404).json({ error: 'Crachá não encontrado.' });
+            }
+            const aluno = result.rows[0];
+            if (String(aluno.senha) !== String(senha)) {
+                return res.status(401).json({ error: 'Senha incorreta.' });
+            }
+            return res.json({
+                perfil: 'aluno',
+                usuario: { id: aluno.id, nome: aluno.nome, xp: aluno.xp }
+            });
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+    }
+
+    res.status(400).json({ error: 'Tipo de login inválido.' });
+});
+
+// ==========================================
+// 2. CADASTRAR ALUNO (COM SENHA INICIAL)
+// ==========================================
+// Na sua rota POST /api/operadores existente, inclua a coluna senha:
+app.post('/api/operadores', async (req, res) => {
+    const { id, nome, senha } = req.body;
+    const senhaFinal = senha && senha.trim() !== '' ? senha.trim() : '1234';
+    try {
+        const turma_id = await getTurmaAtiva();
+        await pool.query(
+            'INSERT INTO operadores (id, nome, senha, turma_id) VALUES ($1, $2, $3, $4)',
+            [id, nome, senhaFinal, turma_id]
+        );
+        res.json({ message: 'Aluno cadastrado com sucesso!' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ==========================================
+// 3. EDITAR NOME OU REDEFINIR SENHA DO ALUNO
+// ==========================================
+app.put('/api/operadores/:id', async (req, res) => {
+    const { id } = req.params;
+    const { nome, senha } = req.body;
+
+    try {
+        if (nome && senha) {
+            await pool.query('UPDATE operadores SET nome = $1, senha = $2 WHERE id = $3', [nome.trim(), senha.trim(), id]);
+        } else if (nome) {
+            await pool.query('UPDATE operadores SET nome = $1 WHERE id = $2', [nome.trim(), id]);
+        } else if (senha) {
+            await pool.query('UPDATE operadores SET senha = $1 WHERE id = $2', [senha.trim(), id]);
+        } else {
+            return res.status(400).json({ error: 'Nenhum dado enviado para atualização.' });
+        }
+        res.json({ message: 'Dados do aluno atualizados!' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
     }
 });
 

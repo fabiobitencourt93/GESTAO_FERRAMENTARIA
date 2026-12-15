@@ -44,6 +44,7 @@ function Ajustes() {
   const [alunos, setAlunos] = useState([]);
   const [novoAlunoId, setNovoAlunoId] = useState('');
   const [novoAlunoNome, setNovoAlunoNome] = useState('');
+  const [novoAlunoSenha, setNovoAlunoSenha] = useState('1234');
   const [carregandoAlunos, setCarregandoAlunos] = useState(false);
   const [novoProjImagem, setNovoProjImagem] = useState('');
   
@@ -280,13 +281,32 @@ const baixarRelatorioEstoque = async () => {
   const carregarAlunosDoBanco = () => { axios.get('https://gestao-ferramentaria.onrender.com/api/operadores').then(res => { setAlunos(res.data); setCarregandoAlunos(false); }).catch(console.error); };
   const carregarProjetosDoBanco = () => { axios.get('https://gestao-ferramentaria.onrender.com/api/projetos').then(res => { setProjetos(res.data); setCarregandoProjetos(false); }).catch(console.error); };
 
-  const cadastrarAluno = async (e) => {
+const cadastrarAluno = async (e) => {
     e.preventDefault();
     if (!novoAlunoId || !novoAlunoNome) return;
     try {
-      await axios.post('https://gestao-ferramentaria.onrender.com/api/operadores', { id: novoAlunoId, nome: novoAlunoNome });
-      setNovoAlunoId(''); setNovoAlunoNome(''); carregarAlunosDoBanco(); 
+      await axios.post('https://gestao-ferramentaria.onrender.com/api/operadores', { 
+        id: novoAlunoId, 
+        nome: novoAlunoNome, 
+        senha: novoAlunoSenha || '1234' 
+      });
+      setNovoAlunoId(''); setNovoAlunoNome(''); setNovoAlunoSenha('1234'); 
+      carregarAlunosDoBanco(); 
     } catch (error) { alert(error.response?.data?.error || 'Erro ao cadastrar aluno.'); }
+  };
+
+  const redefinirSenhaAluno = async (aluno) => {
+    const novaSenha = window.prompt(`Digite a nova senha para ${aluno.nome}:`, aluno.senha || '1234');
+    if (!novaSenha || novaSenha.trim() === "") return;
+    try {
+      await axios.put(`https://gestao-ferramentaria.onrender.com/api/operadores/${aluno.id}`, {
+        senha: novaSenha.trim()
+      });
+      alert(`Senha de ${aluno.nome} atualizada para: ${novaSenha.trim()}`);
+      carregarAlunosDoBanco();
+    } catch (error) {
+      alert('Erro ao redefinir a senha do aluno.');
+    }
   };
 
   const editarAluno = async (aluno) => {
@@ -301,6 +321,8 @@ const baixarRelatorioEstoque = async () => {
       alert(error.response?.data?.error || 'Erro ao atualizar o nome do aluno.');
     }
   };
+
+  
 
   const deletarAluno = async (id) => {
     if (!window.confirm('Tem certeza que deseja remover este crachá?')) return;
