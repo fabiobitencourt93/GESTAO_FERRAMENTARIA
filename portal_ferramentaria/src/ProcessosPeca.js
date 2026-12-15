@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { ChevronLeft, Bell, Play, Square, LayoutGrid, BarChart2, Settings, X, Activity, Clock, Timer, Home, CheckCircle, Monitor, Lock, Package, Trophy, LogOut } from 'lucide-react';
+import SinoNotificacoes from './SinoNotificacoes';
 
 function ProcessosPeca() {
   const { id } = useParams();
@@ -169,9 +170,9 @@ function ProcessosPeca() {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
           <button onClick={() => navigate('/')} style={{ background: 'none', border: 'none', padding: 0, display: 'flex', cursor: 'pointer', color: '#111827' }} title="Início"><Home size={24} /></button>
-          {isProfessor && (
-            <button onClick={() => navigate('/notificacoes')} style={{ background: 'none', border: 'none', padding: 0, display: 'flex', cursor: 'pointer', color: '#111827' }} title="Notificações"><Bell size={24} /></button>
-          )}
+          
+          <SinoNotificacoes />
+
           <button onClick={handleLogout} style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'none', border: 'none', color: '#DC2626', fontWeight: '600', fontSize: '14px', cursor: 'pointer', padding: 0 }} title="Sair">
             <LogOut size={20} />
           </button>

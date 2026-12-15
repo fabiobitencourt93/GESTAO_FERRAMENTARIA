@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { ChevronLeft, Home, Bell, LayoutGrid, BarChart2, Settings, AlertTriangle, CheckCircle2, Trash2, Undo2, Monitor, Play, Square, X, Sparkles, FolderPlus, LogOut, Package, Trophy } from 'lucide-react';
+import SinoNotificacoes from './SinoNotificacoes';
 
 function Projetos() {
   const navigate = useNavigate();
@@ -171,9 +172,7 @@ function Projetos() {
         </div>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
           <button onClick={() => navigate('/')} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }} title="Início"><Home size={24} color="#111827" /></button>
-          {isProfessor && (
-            <button onClick={() => navigate('/notificacoes')} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }} title="Notificações"><Bell size={24} color="#111827" /></button>
-          )}
+          <SinoNotificacoes />
           <button onClick={handleLogout} style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'none', border: 'none', color: '#DC2626', fontWeight: '600', fontSize: '14px', cursor: 'pointer', padding: 0 }} title="Sair">
             <LogOut size={20} /> Sair
           </button>
