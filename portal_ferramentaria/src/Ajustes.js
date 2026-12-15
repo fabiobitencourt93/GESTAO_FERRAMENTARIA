@@ -86,7 +86,8 @@ function Ajustes() {
     setCarregandoLogin(true);
     setErroSenha(false);
     try {
-      await axios.post('https://gestao-ferramentaria.onrender.com/api/auth/login', { senha });
+      const res = await axios.post('https://gestao-ferramentaria.onrender.com/api/auth/login', { tipo: 'professor', senha });
+      localStorage.setItem('sessao_ferramentaria', JSON.stringify(res.data));
       setAutenticado(true);
       setSenha('');
     } catch (error) {
@@ -278,10 +279,21 @@ const baixarRelatorioEstoque = async () => {
   // ==========================================
   // LÓGICA DE ALUNOS E PROJETOS
   // ==========================================
-  const carregarAlunosDoBanco = () => { axios.get('https://gestao-ferramentaria.onrender.com/api/operadores').then(res => { setAlunos(res.data); setCarregandoAlunos(false); }).catch(console.error); };
+  const carregarAlunosDoBanco = () => {
+    const sessao = JSON.parse(localStorage.getItem('sessao_ferramentaria') || '{}');
+    axios.get('https://gestao-ferramentaria.onrender.com/api/operadores/admin', {
+      headers: { 'x-admin-password': sessao.adminKey || '' }
+    })
+      .then(res => { setAlunos(res.data); setCarregandoAlunos(false); })
+      .catch(err => {
+        console.error(err);
+        setCarregandoAlunos(false);
+      });
+  };
+
   const carregarProjetosDoBanco = () => { axios.get('https://gestao-ferramentaria.onrender.com/api/projetos').then(res => { setProjetos(res.data); setCarregandoProjetos(false); }).catch(console.error); };
 
-const cadastrarAluno = async (e) => {
+  const cadastrarAluno = async (e) => {
     e.preventDefault();
     if (!novoAlunoId || !novoAlunoNome) return;
     try {
@@ -321,8 +333,6 @@ const cadastrarAluno = async (e) => {
       alert(error.response?.data?.error || 'Erro ao atualizar o nome do aluno.');
     }
   };
-
-  
 
   const deletarAluno = async (id) => {
     if (!window.confirm('Tem certeza que deseja remover este crachá?')) return;
@@ -654,9 +664,10 @@ const cadastrarAluno = async (e) => {
               <div style={{ backgroundColor: '#FFFFFF', padding: '24px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.02)', border: '1px solid #F3F4F6', marginBottom: '24px' }}>
                 <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', color: '#111827' }}>Cadastrar Novo Aluno</h3>
                 <form onSubmit={cadastrarAluno} style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-                  <input type="number" placeholder="ID do Crachá" value={novoAlunoId} onChange={e => setNovoAlunoId(e.target.value)} required style={estiloInput} />
-                  <input type="text" placeholder="Nome do Aluno" value={novoAlunoNome} onChange={e => setNovoAlunoNome(e.target.value)} required style={{ flex: 1, minWidth: '200px', ...estiloInput }} />
-                  <button type="submit" style={{ backgroundColor: '#0284C7', color: 'white', padding: '0 24px', border: 'none', borderRadius: '8px', fontWeight: '600', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}><Plus size={18} /> Adicionar</button>
+                  <input type="number" placeholder="ID do Crachá" value={novoAlunoId} onChange={e => setNovoAlunoId(e.target.value)} required style={{ width: '140px', ...estiloInput }} />
+                  <input type="text" placeholder="Nome do Aluno" value={novoAlunoNome} onChange={e => setNovoAlunoNome(e.target.value)} required style={{ flex: 1, minWidth: '180px', ...estiloInput }} />
+                  <input type="text" placeholder="Senha (ex: 1234)" value={novoAlunoSenha} onChange={e => setNovoAlunoSenha(e.target.value)} required style={{ width: '130px', ...estiloInput }} />
+                  <button type="submit" style={{ backgroundColor: '#0284C7', color: 'white', padding: '0 24px', border: 'none', borderRadius: '8px', fontWeight: '600', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px', height: '42px' }}><Plus size={18} /> Adicionar</button>
                 </form>
               </div>
               <div style={{ backgroundColor: '#FFFFFF', padding: '24px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.02)', border: '1px solid #F3F4F6' }}>
@@ -668,12 +679,16 @@ const cadastrarAluno = async (e) => {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     {alunos.map(aluno => (
-                      <div key={aluno.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', backgroundColor: '#F9FAFB', borderRadius: '8px', border: '1px solid #E5E7EB' }}>
-                        <div>
-                          <span style={{ fontWeight: '700', color: '#0284C7', marginRight: '16px' }}>#{aluno.id}</span>
+                      <div key={aluno.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', backgroundColor: '#F9FAFB', borderRadius: '8px', border: '1px solid #E5E7EB', flexWrap: 'wrap', gap: '8px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                          <span style={{ fontWeight: '700', color: '#0284C7' }}>#{aluno.id}</span>
                           <span style={{ fontWeight: '600', color: '#374151', fontSize: '15px' }}>{aluno.nome}</span>
+                          <span style={{ fontSize: '12px', backgroundColor: '#FEF3C7', color: '#92400E', padding: '2px 8px', borderRadius: '6px', fontWeight: '600' }}>
+                            Senha: {aluno.senha || '1234'}
+                          </span>
                         </div>
                         <div style={{ display: 'flex', gap: '12px' }}>
+                          <button onClick={() => redefinirSenhaAluno(aluno)} style={{ background: 'none', border: 'none', color: '#CA8A04', cursor: 'pointer', padding: '4px' }} title="Redefinir Senha"><Key size={20} /></button>
                           <button onClick={() => editarAluno(aluno)} style={{ background: 'none', border: 'none', color: '#EA580C', cursor: 'pointer', padding: '4px' }} title="Editar Nome"><Edit2 size={20} /></button>
                           <button onClick={() => deletarAluno(aluno.id)} style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: '4px' }} title="Apagar"><Trash2 size={20} /></button>
                         </div>
@@ -957,7 +972,6 @@ const cadastrarAluno = async (e) => {
 
 
               {/* LISTAGEM DE ESTOQUE */}
-{/* LISTAGEM DE ESTOQUE */}
 <div style={{ backgroundColor: '#FFFFFF', padding: '24px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.02)', border: '1px solid #F3F4F6' }}>
   
   {/* CABEÇALHO COM TÍTULO E BARRA DE PESQUISA */}

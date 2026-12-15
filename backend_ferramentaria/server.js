@@ -12,10 +12,12 @@ app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
-const connectionString = process.env.DATABASE_URL || 'postgresql://postgres.qvttpmwhvaokwmefafle:gestaoferramentaria@aws-0-us-west-2.pooler.supabase.com:5432/postgres';
+if (!process.env.DATABASE_URL) {
+    console.error('AVISO: Variável de ambiente DATABASE_URL não definida.');
+}
 
 const pool = new Pool({
-    connectionString: connectionString,
+    connectionString: process.env.DATABASE_URL,
     ssl: { rejectUnauthorized: false }
 });
 
@@ -425,12 +427,30 @@ app.get('/api/relatorios/ao-vivo', async (req, res) => {
 });
 
 // ==========================================
-// ALUNOS (FILTRADO POR TURMA)
+// ALUNOS (ROTA PÚBLICA SEM SENHA + ROTA ADMIN PROTEGIDA)
 // ==========================================
 app.get('/api/operadores', async (req, res) => {
     try {
         const turma_id = req.query.turma_id || await getTurmaAtiva();
-        const result = await pool.query('SELECT * FROM operadores WHERE turma_id = $1 ORDER BY nome ASC', [turma_id]);
+        const result = await pool.query(
+            'SELECT id, nome, COALESCE(xp_acumulado, 0) AS xp_acumulado, turma_id FROM operadores WHERE turma_id = $1 ORDER BY nome ASC',
+            [turma_id]
+        );
+        res.json(result.rows);
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.get('/api/operadores/admin', async (req, res) => {
+    const adminKey = req.headers['x-admin-password'];
+    if (!process.env.ADMIN_PASSWORD || adminKey !== process.env.ADMIN_PASSWORD) {
+        return res.status(401).json({ error: 'Acesso não autorizado.' });
+    }
+    try {
+        const turma_id = req.query.turma_id || await getTurmaAtiva();
+        const result = await pool.query(
+            'SELECT id, nome, senha, COALESCE(xp_acumulado, 0) AS xp_acumulado, turma_id FROM operadores WHERE turma_id = $1 ORDER BY nome ASC',
+            [turma_id]
+        );
         res.json(result.rows);
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -441,7 +461,7 @@ app.post('/api/operadores', async (req, res) => {
     try {
         const idTurmaFinal = turma_id || await getTurmaAtiva();
         const result = await pool.query(
-            'INSERT INTO operadores (id, nome, senha, turma_id) VALUES ($1, $2, $3, $4) RETURNING *',
+            'INSERT INTO operadores (id, nome, senha, turma_id) VALUES ($1, $2, $3, $4) RETURNING id, nome, turma_id',
             [id, nome, senhaFinal, idTurmaFinal]
         );
         res.json(result.rows[0]);
@@ -688,10 +708,14 @@ app.post('/api/auth/login', async (req, res) => {
 
     // 1. Login do Professor
     if (!tipo || tipo === 'professor') {
-        const senhaCorreta = process.env.ADMIN_PASSWORD || '260817';
+        const senhaCorreta = process.env.ADMIN_PASSWORD;
+        if (!senhaCorreta) {
+            return res.status(500).json({ error: 'ADMIN_PASSWORD não configurada no servidor.' });
+        }
         if (senha === senhaCorreta) {
             return res.json({
                 perfil: 'professor',
+                adminKey: senhaCorreta,
                 usuario: { id: 0, nome: 'Professor' }
             });
         }
