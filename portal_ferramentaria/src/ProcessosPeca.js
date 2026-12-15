@@ -108,12 +108,18 @@ function ProcessosPeca() {
           return; 
         }
 
-        await axios.put('https://gestao-ferramentaria.onrender.com/api/apontamentos/finalizar-100', {
+        const resposta = await axios.put('https://gestao-ferramentaria.onrender.com/api/apontamentos/finalizar-100', {
           processo_id: processoSelecionado.id, 
           operador_id: crachaFinal,
           ocorrencia: ocorrencia
         });
-        alert('✅ Sucesso! Operação concluída em 100%!');
+
+        const { xp_ganho, detalhes } = resposta.data;
+        const resumoBonus = (detalhes || [])
+          .map(d => `• +${d.pontos} XP — ${d.motivo}`)
+          .join('\n');
+
+        alert(`✅ Operação 100% concluída!\n\n🏆 Total ganho: +${xp_ganho} XP\n${resumoBonus}`);
       }
 
       fecharModal();

@@ -27,6 +27,28 @@ function Ranking() {
   const [filtro, setFiltro] = useState('todos'); // 'todos' | 'top3' | 'ativos'
   const [alunoSelecionado, setAlunoSelecionado] = useState(null);
 
+  const [historicoXpModal, setHistoricoXpModal] = useState([]);
+
+  useEffect(() => {
+    if (!alunoSelecionado) {
+      setHistoricoXpModal([]);
+      return;
+    }
+    axios.get(`https://gestao-ferramentaria.onrender.com/api/operadores/${alunoSelecionado.id}/xp-historico`)
+      .then(res => setHistoricoXpModal(res.data))
+      .catch(() => setHistoricoXpModal([]));
+  }, [alunoSelecionado]);
+
+  const calcularMedalhas = (aluno) => {
+    const medalhas = [];
+    if (Number(aluno.ops_no_prazo) >= 3) medalhas.push({ icone: '🎯', nome: 'Precisão CNC', cor: '#38BDF8' });
+    if (Number(aluno.total_5s) >= 3) medalhas.push({ icone: '✨', nome: 'Guardião 5S', cor: '#2DD4BF' });
+    if (Number(aluno.ops_sem_ocorrencia) >= 3) medalhas.push({ icone: '🛡️', nome: 'Zero Quebra', cor: '#34D399' });
+    if (Number(aluno.ops_concluidas) >= 5) medalhas.push({ icone: '🔥', nome: 'Alta Produção', cor: '#FB923C' });
+    if (Number(aluno.xp) >= 300) medalhas.push({ icone: '👑', nome: 'Mestre Ferramenteiro', cor: '#FACC15' });
+    return medalhas;
+  };
+
   const sessao = JSON.parse(localStorage.getItem('sessao_ferramentaria') || '{}');
   const meuId = sessao?.usuario?.id;
 
@@ -1297,6 +1319,17 @@ function Ranking() {
                             <span style={{ fontSize: '11px', backgroundColor: 'rgba(5, 7, 11, 0.75)', color: '#CBD5E1', padding: '2px 7px', borderRadius: '6px', fontWeight: '700', border: '1px solid #334155' }}>
                               Nv. {nivel}
                             </span>
+
+                            {calcularMedalhas(aluno).map((m, idx) => (
+                                <span
+                                  key={idx}
+                                  title={m.nome}
+                                  style={{ fontSize: '12px', backgroundColor: 'rgba(15, 23, 42, 0.9)', border: `1px solid ${m.cor}55`, padding: '1px 5px', borderRadius: '6px' }}
+                                >
+                                {m.icone}
+                                </span>
+                              ))}
+
                             {aluno.maquina_atual && (
                               <span style={{ fontSize: '10px', backgroundColor: 'rgba(16, 185, 129, 0.2)', border: '1px solid rgba(52, 211, 153, 0.45)', color: '#6EE7B7', padding: '2px 7px', borderRadius: '6px', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                                 <Wrench size={10} /> {aluno.maquina_atual}
@@ -1377,7 +1410,48 @@ function Ranking() {
               </div>
               <div>
                 <span style={{ display: 'block', fontSize: '11px', color: '#94A3B8', fontWeight: '600' }}>Operações</span>
-                <strong style={{ fontSize: '18px', color: '#34D399', fontWeight: '900' }}>{Math.floor(Number(alunoSelecionado.xp || 0) / 10)}</strong>
+                <strong style={{ fontSize: '18px', color: '#34D399', fontWeight: '900' }}>{Number(alunoSelecionado.ops_concluidas) || Math.floor(Number(alunoSelecionado.xp || 0) / 10)}</strong>
+                {/* CONQUISTAS DESBLOQUEADAS */}
+<div style={{ marginTop: '16px', textAlign: 'left' }}>
+  <span style={{ display: 'block', fontSize: '11px', color: '#94A3B8', fontWeight: '700', textTransform: 'uppercase', marginBottom: '8px' }}>
+    Conquistas ({calcularMedalhas(alunoSelecionado).length})
+  </span>
+  {calcularMedalhas(alunoSelecionado).length === 0 ? (
+    <p style={{ margin: 0, fontSize: '12px', color: '#64748B' }}>
+      Conclua operações no prazo e realize 5S para desbloquear medalhas.
+    </p>
+  ) : (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+      {calcularMedalhas(alunoSelecionado).map((m, idx) => (
+        <span
+          key={idx}
+          style={{ fontSize: '11px', fontWeight: '700', color: m.cor, backgroundColor: `${m.cor}1A`, border: `1px solid ${m.cor}55`, padding: '4px 8px', borderRadius: '999px' }}
+        >
+          {m.icone} {m.nome}
+        </span>
+      ))}
+    </div>
+  )}
+</div>
+
+{/* EXTRATO RECENTE DE XP */}
+{historicoXpModal.length > 0 && (
+  <div style={{ marginTop: '16px', textAlign: 'left', borderTop: '1px solid #1E293B', paddingTop: '12px' }}>
+    <span style={{ display: 'block', fontSize: '11px', color: '#94A3B8', fontWeight: '700', textTransform: 'uppercase', marginBottom: '8px' }}>
+      Últimos Pontos Ganhos
+    </span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '130px', overflowY: 'auto' }}>
+      {historicoXpModal.map(item => (
+        <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', backgroundColor: '#05070B', padding: '6px 10px', borderRadius: '8px', border: '1px solid #1E293B' }}>
+          <span style={{ color: '#CBD5E1', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginRight: '8px' }}>
+            {item.motivo}
+          </span>
+          <strong style={{ color: '#FACC15', flexShrink: 0 }}>+{item.pontos} XP</strong>
+        </div>
+      ))}
+    </div>
+  </div>
+)}
               </div>
             </div>
 

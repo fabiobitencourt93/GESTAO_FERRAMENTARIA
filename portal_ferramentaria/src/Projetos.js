@@ -134,10 +134,15 @@ function Projetos() {
         });
         alert("✅ Bom trabalho! Seu tempo de Organização/Limpeza começou a rodar.");
       } else {
-        await axios.put('https://gestao-ferramentaria.onrender.com/api/apontamentos/finalizar', {
-          processo_id: processoId, operador_id: crachaFinal, ocorrencia: "Apontamento Rápido de 5S / Limpeza Concluído"
+        const res = await axios.put('https://gestao-ferramentaria.onrender.com/api/apontamentos/finalizar', {
+          processo_id: processoId,
+          operador_id: crachaFinal,
+          ocorrencia: "Apontamento Rápido de 5S / Limpeza Concluído"
         });
-        alert("🛑 Tempo de Limpeza finalizado e salvo no sistema com sucesso!");
+        const bonusTexto = res.data?.xp_ganho > 0
+          ? `\n🏆 Bônus de 5S: +${res.data.xp_ganho} XP!`
+          : '';
+        alert(`🛑 Tempo de Limpeza finalizado e salvo com sucesso!${bonusTexto}`);
       }
       
       setModalLimpeza(false);
