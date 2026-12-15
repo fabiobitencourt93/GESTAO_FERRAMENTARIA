@@ -749,16 +749,26 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 // ==========================================
-// RANKING DE XP (FILTRADO PELA TURMA ATIVA)
+// RANKING INTERATIVO DE XP (COM NÍVEL, FOTO E STATUS AO VIVO)
 // ==========================================
 app.get('/api/ranking', async (req, res) => {
     try {
         const turma_id = req.query.turma_id || await getTurmaAtiva();
         const result = await pool.query(`
-            SELECT id, nome, COALESCE(xp_acumulado, 0) AS xp
-            FROM operadores
-            WHERE turma_id = $1
-            ORDER BY xp DESC, nome ASC
+            SELECT 
+                o.id, 
+                o.nome, 
+                o.foto,
+                COALESCE(o.xp_acumulado, 0) AS xp,
+                FLOOR(COALESCE(o.xp_acumulado, 0) / 100) + 1 AS nivel,
+                MAX(pr.maquina_sugerida) AS maquina_atual,
+                MAX(pr.nome_operacao) AS operacao_atual
+            FROM operadores o
+            LEFT JOIN apontamentos a ON o.id = a.operador_id AND a.data_hora_fim IS NULL
+            LEFT JOIN processos pr ON a.processo_id = pr.id
+            WHERE o.turma_id = $1
+            GROUP BY o.id, o.nome, o.foto, o.xp_acumulado
+            ORDER BY COALESCE(o.xp_acumulado, 0) DESC, o.nome ASC
         `, [turma_id]);
         res.json(result.rows);
     } catch (err) {
@@ -766,4 +776,16 @@ app.get('/api/ranking', async (req, res) => {
     }
 });
 
-app.listen(port, () => { console.log(`Servidor rodando na porta ${port}`); });
+// ==========================================
+// ATUALIZAR FOTO DE PERFIL DO ALUNO
+// ==========================================
+app.put('/api/operadores/:id/foto', async (req, res) => {
+    const { id } = req.params;
+    const { foto } = req.body;
+    try {
+        await pool.query('UPDATE operadores SET foto = $1 WHERE id = $2', [foto || null, id]);
+        res.json({ message: 'Foto atualizada com sucesso!' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
