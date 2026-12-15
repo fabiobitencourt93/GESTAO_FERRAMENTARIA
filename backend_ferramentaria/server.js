@@ -8,7 +8,7 @@ const cron = require('node-cron');
 const app = express();
 const port = process.env.PORT || 3000;
 
-app.use(cors()); 
+app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
@@ -22,11 +22,51 @@ const pool = new Pool({
 });
 
 // ==========================================
-// FUNÇÃO INTELIGENTE: Pega a turma ativa
+// FUNÇÕES AUXILIARES
 // ==========================================
 const getTurmaAtiva = async () => {
     const res = await pool.query('SELECT id FROM turmas WHERE ativa = true LIMIT 1');
     return res.rows.length > 0 ? res.rows[0].id : 1;
+};
+
+const calcularXpDinamico = (nomeOperacao, tempoPlanejado, teveApontamentoReal, tempoRealMin, ocorrencia, prefixo = 'Conclusão') => {
+    const detalhesXp = [];
+    const xpBase = tempoPlanejado > 0
+        ? Math.min(40, 10 + Math.floor(tempoPlanejado / 30) * 5)
+        : 10;
+
+    detalhesXp.push({
+        categoria: 'operacao',
+        pontos: xpBase,
+        motivo: `${prefixo}: ${nomeOperacao}`
+    });
+
+    if (teveApontamentoReal) {
+        detalhesXp.push({
+            categoria: 'disciplina',
+            pontos: 5,
+            motivo: 'Disciplina de apontamento (Play/Stop)'
+        });
+
+        if (tempoPlanejado > 0 && tempoRealMin <= tempoPlanejado && tempoRealMin >= tempoPlanejado * 0.2) {
+            detalhesXp.push({
+                categoria: 'eficiencia',
+                pontos: 15,
+                motivo: `Meta batida (${Math.round(tempoRealMin)}m / ${tempoPlanejado}m)`
+            });
+        }
+
+        if (!ocorrencia || ocorrencia.trim() === '') {
+            detalhesXp.push({
+                categoria: 'qualidade',
+                pontos: 5,
+                motivo: 'Operação limpa (zero ocorrências)'
+            });
+        }
+    }
+
+    const xpTotalGanho = detalhesXp.reduce((acc, item) => acc + item.pontos, 0);
+    return { xpTotalGanho, detalhesXp };
 };
 
 // ==========================================
@@ -100,16 +140,16 @@ app.get('/api/projetos', async (req, res) => {
 // ==========================================
 app.post('/api/projetos', async (req, res) => {
     try {
-        const { nome, data_inicio, data_fim, tipo, turma_id } = req.body; 
+        const { nome, data_inicio, data_fim, tipo, turma_id, imagem } = req.body;
         const idTurmaFinal = turma_id || await getTurmaAtiva();
 
         if (!nome || !data_inicio || !tipo) return res.status(400).json({ error: 'Dados obrigatórios faltando.' });
 
         const resultProjeto = await pool.query(
-            'INSERT INTO projetos (nome, data_inicio, data_fim, turma_id) VALUES ($1, $2, $3, $4) RETURNING *', 
-            [nome, data_inicio, data_fim || null, idTurmaFinal]
+            'INSERT INTO projetos (nome, data_inicio, data_fim, turma_id, imagem) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+            [nome, data_inicio, data_fim || null, idTurmaFinal, imagem || null]
         );
-        
+
         const projetoCriado = resultProjeto.rows[0];
 
         const resultEstampo = await pool.query(
@@ -156,8 +196,8 @@ app.get('/api/estampos/:id/pecas', async (req, res) => {
         `;
         const result = await pool.query(query, [req.params.id]);
         res.json(result.rows);
-    } catch (err) { 
-        res.status(500).json({ error: err.message }); 
+    } catch (err) {
+        res.status(500).json({ error: err.message });
     }
 });
 
@@ -176,7 +216,10 @@ app.get('/api/pecas/:id/processos', async (req, res) => {
 
 app.post('/api/apontamentos/iniciar', async (req, res) => {
     try {
-        const result = await pool.query('INSERT INTO apontamentos (processo_id, operador_id, data_hora_inicio) VALUES ($1, $2, CURRENT_TIMESTAMP) RETURNING *', [req.body.processo_id, req.body.operador_id]);
+        const result = await pool.query(
+            'INSERT INTO apontamentos (processo_id, operador_id, data_hora_inicio) VALUES ($1, $2, CURRENT_TIMESTAMP) RETURNING *',
+            [req.body.processo_id, req.body.operador_id]
+        );
         res.json({ message: 'Operação iniciada', apontamento: result.rows[0] });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -239,63 +282,18 @@ app.put('/api/apontamentos/finalizar', async (req, res) => {
     }
 });
 
-// ROTA PARA PAUSAR OU FINALIZAR UMA OPERAÇÃO (100%)
-app.post('/api/apontamentos/finalizar', async (req, res) => {
-    try {
-        const { processo_id, operador_id, ocorrencia, concluido } = req.body;
-
-        const resultApontamento = await pool.query(`
-            UPDATE apontamentos 
-            SET data_hora_fim = CURRENT_TIMESTAMP 
-            WHERE processo_id = $1 
-              AND operador_id = $2 
-              AND data_hora_fim IS NULL 
-            RETURNING *
-        `, [processo_id, operador_id]);
-
-        if (resultApontamento.rowCount === 0) {
-            return res.status(400).json({ error: "Nenhum apontamento a decorrer encontrado para este crachá nesta operação." });
-        }
-
-        if (ocorrencia && ocorrencia.trim() !== '') {
-            await pool.query(`
-                INSERT INTO ocorrencias (projeto, peca, operacao, operador, ocorrencia, data_registro) 
-                VALUES (
-                    (SELECT proj.nome FROM projetos proj JOIN estampos est ON proj.id = est.projeto_id JOIN pecas pec ON est.id = pec.estampo_id JOIN processos pr ON pec.id = pr.peca_id WHERE pr.id = $1),
-                    (SELECT pec.nome FROM pecas pec JOIN processos pr ON pec.id = pr.peca_id WHERE pr.id = $1),
-                    (SELECT nome_operacao FROM processos WHERE id = $1),
-                    (SELECT nome FROM operadores WHERE id = $2),
-                    $3,
-                    CURRENT_TIMESTAMP
-                )
-            `, [processo_id, operador_id, ocorrencia]);
-        }
-
-        if (concluido) {
-            await pool.query(`
-                UPDATE processos 
-                SET status = 'Concluído' 
-                WHERE id = $1
-            `, [processo_id]);
-        }
-
-        res.json({ message: "Ação registada com sucesso!" });
-
-    } catch (err) {
-        console.error("Erro ao pausar/finalizar a operação:", err);
-        res.status(500).json({ error: "Erro interno no servidor ao tentar parar a máquina." });
-    }
-});
-
 // ==========================================
-// CONCLUIR 100% (COM MOTOR DE XP DINÂMICO)
+// CONCLUIR / SOLICITAR 100% (SEMPRE EXIGE APROVAÇÃO PARA ALUNOS)
 // ==========================================
 app.put('/api/apontamentos/finalizar-100', async (req, res) => {
     const { processo_id, operador_id, ocorrencia } = req.body;
+    const adminKey = req.headers['x-admin-password'];
+    const isProfessorReq = Boolean(process.env.ADMIN_PASSWORD && adminKey === process.env.ADMIN_PASSWORD);
+
     try {
-        // 1. Consulta dados do processo e impede conclusão duplicada
+        // 1. Consulta dados completos do processo
         const procQuery = await pool.query(
-            'SELECT nome_operacao, tempo_planejado_min, status FROM processos WHERE id = $1',
+            'SELECT peca_id, ordem_execucao, nome_operacao, tempo_planejado_min, status FROM processos WHERE id = $1',
             [processo_id]
         );
         if (procQuery.rows.length === 0) {
@@ -307,19 +305,38 @@ app.put('/api/apontamentos/finalizar-100', async (req, res) => {
             return res.status(400).json({ error: 'Esta operação já foi concluída anteriormente.' });
         }
 
+        // 2. TRAVA DE SEQUÊNCIA (Para alunos): bloqueia 100% se houver operação anterior em aberto
+        if (!isProfessorReq) {
+            const anterioresPendentes = await pool.query(`
+                SELECT ordem_execucao, nome_operacao
+                FROM processos
+                WHERE peca_id = $1
+                  AND ordem_execucao < $2
+                  AND COALESCE(status, '') NOT IN ('Concluído', 'concluido')
+                ORDER BY ordem_execucao ASC
+                LIMIT 1
+            `, [processo.peca_id, processo.ordem_execucao]);
+
+            if (anterioresPendentes.rows.length > 0) {
+                const ant = anterioresPendentes.rows[0];
+                return res.status(400).json({
+                    error: `A operação anterior (OP ${ant.ordem_execucao} - ${ant.nome_operacao}) ainda não foi concluída e aprovada.`
+                });
+            }
+        }
+
         const tempoPlanejado = Number(processo.tempo_planejado_min) || 0;
 
-        // 2. Fecha apontamento em aberto (se o aluno deu Play)
+        // 3. Fecha eventual apontamento em aberto (trava o cronômetro no instante do clique)
         const fechouAberto = await pool.query(`
-            UPDATE apontamentos 
-            SET data_hora_fim = CURRENT_TIMESTAMP, ocorrencia = $3
+            UPDATE apontamentos
+            SET data_hora_fim = CURRENT_TIMESTAMP, ocorrencia = COALESCE($3, ocorrencia)
             WHERE processo_id = $1 AND operador_id = $2 AND data_hora_fim IS NULL
             RETURNING id
         `, [processo_id, operador_id, ocorrencia || null]);
 
-        // 3. Soma todo o tempo já apontado por este aluno nessa operação (incluindo pausas anteriores)
         const historicoReal = await pool.query(`
-            SELECT 
+            SELECT
                 COUNT(*) AS total_sessoes,
                 COALESCE(SUM(EXTRACT(EPOCH FROM (data_hora_fim - data_hora_inicio)) / 60.0), 0) AS total_min
             FROM apontamentos
@@ -329,7 +346,45 @@ app.put('/api/apontamentos/finalizar-100', async (req, res) => {
         const teveApontamentoReal = fechouAberto.rowCount > 0 || Number(historicoReal.rows[0].total_sessoes) > 0;
         let tempoRealMin = Number(historicoReal.rows[0].total_min) || 0;
 
-        // 4. Se o aluno esqueceu de dar Play, cria o registro retroativo (sem bônus de disciplina/eficiência)
+        // 4. REGRA DO ALUNO: TODA conclusão 100% vira solicitação para o Professor aprovar
+        if (!isProfessorReq) {
+            const jaPendente = await pool.query(
+                `SELECT id FROM notificacoes WHERE processo_id = $1 AND status = 'pendente'`,
+                [processo_id]
+            );
+
+            if (jaPendente.rows.length > 0) {
+                return res.status(200).json({
+                    aguardando_aprovacao: true,
+                    message: 'Já existe uma solicitação aguardando aprovação do professor para esta operação.'
+                });
+            }
+
+            const opQuery = await pool.query('SELECT nome FROM operadores WHERE id = $1', [operador_id]);
+            const nomeAluno = opQuery.rows[0]?.nome || `Crachá #${operador_id}`;
+
+            await pool.query(
+                `UPDATE processos SET status = 'Aguardando Aprovação' WHERE id = $1`,
+                [processo_id]
+            );
+
+            const mensagemNotif = teveApontamentoReal
+                ? `${nomeAluno} solicitou aprovação 100% em "${processo.nome_operacao}" (Tempo apontado: ${Math.round(tempoRealMin)}m / Meta: ${tempoPlanejado}m).`
+                : `${nomeAluno} solicitou aprovação 100% SEM APONTAMENTO em "${processo.nome_operacao}".`;
+
+            await pool.query(
+                `INSERT INTO notificacoes (tipo, processo_id, operador_id, ocorrencia, mensagem, status)
+                 VALUES ('aprovacao_100', $1, $2, $3, $4, 'pendente')`,
+                [processo_id, operador_id, ocorrencia || null, mensagemNotif]
+            );
+
+            return res.status(202).json({
+                aguardando_aprovacao: true,
+                message: 'Solicitação de 100% enviada! Aguarde a inspeção e aprovação do professor.'
+            });
+        }
+
+        // 5. FLUXO DO PROFESSOR: conclui diretamente
         if (!teveApontamentoReal) {
             const tempoFallback = tempoPlanejado > 0 ? tempoPlanejado : 1;
             await pool.query(`
@@ -339,52 +394,16 @@ app.put('/api/apontamentos/finalizar-100', async (req, res) => {
             tempoRealMin = tempoFallback;
         }
 
-        // 5. Marca operação como concluída
         await pool.query(`UPDATE processos SET status = 'Concluído' WHERE id = $1`, [processo_id]);
+        await pool.query(
+            `UPDATE notificacoes SET status = 'aprovada', resolvido_em = CURRENT_TIMESTAMP WHERE processo_id = $1 AND status = 'pendente'`,
+            [processo_id]
+        );
 
-        // 6. CÁLCULO DO XP DINÂMICO
-        const detalhesXp = [];
+        const { xpTotalGanho, detalhesXp } = calcularXpDinamico(
+            processo.nome_operacao, tempoPlanejado, teveApontamentoReal, tempoRealMin, ocorrencia, 'Conclusão'
+        );
 
-        // 6a. Base proporcional à complexidade (tempo planejado)
-        const xpBase = tempoPlanejado > 0
-            ? Math.min(40, 10 + Math.floor(tempoPlanejado / 30) * 5)
-            : 10;
-        detalhesXp.push({
-            categoria: 'operacao',
-            pontos: xpBase,
-            motivo: `Conclusão: ${processo.nome_operacao}`
-        });
-
-        if (teveApontamentoReal) {
-            // 6b. Bônus de disciplina por usar Play/Stop corretamente
-            detalhesXp.push({
-                categoria: 'disciplina',
-                pontos: 5,
-                motivo: 'Disciplina de apontamento (Play/Stop)'
-            });
-
-            // 6c. Bônus de eficiência (dentro da meta e acima de 20% do tempo planejado)
-            if (tempoPlanejado > 0 && tempoRealMin <= tempoPlanejado && tempoRealMin >= tempoPlanejado * 0.2) {
-                detalhesXp.push({
-                    categoria: 'eficiencia',
-                    pontos: 15,
-                    motivo: `Meta batida (${Math.round(tempoRealMin)}m / ${tempoPlanejado}m)`
-                });
-            }
-
-            // 6d. Bônus de qualidade (sem ocorrências/quebras)
-            if (!ocorrencia || ocorrencia.trim() === '') {
-                detalhesXp.push({
-                    categoria: 'qualidade',
-                    pontos: 5,
-                    motivo: 'Operação limpa (zero ocorrências)'
-                });
-            }
-        }
-
-        const xpTotalGanho = detalhesXp.reduce((acc, item) => acc + item.pontos, 0);
-
-        // 7. Persiste histórico e soma no saldo do operador
         for (const item of detalhesXp) {
             await pool.query(
                 `INSERT INTO xp_historico (operador_id, processo_id, pontos, categoria, motivo) VALUES ($1, $2, $3, $4, $5)`,
@@ -398,11 +417,10 @@ app.put('/api/apontamentos/finalizar-100', async (req, res) => {
         );
 
         res.json({
-            message: `Operação concluída! Você ganhou +${xpTotalGanho} XP!`,
+            aguardando_aprovacao: false,
+            message: `Operação concluída! +${xpTotalGanho} XP creditados!`,
             xp_ganho: xpTotalGanho,
-            detalhes: detalhesXp,
-            tempo_real_min: Math.round(tempoRealMin),
-            tempo_planejado_min: tempoPlanejado
+            detalhes: detalhesXp
         });
     } catch (error) {
         console.error("Erro no 100%:", error);
@@ -410,9 +428,190 @@ app.put('/api/apontamentos/finalizar-100', async (req, res) => {
     }
 });
 
+// ==========================================
+// ROTAS DE NOTIFICAÇÕES DO PROFESSOR
+// ==========================================
+app.get('/api/notificacoes/contagem', async (req, res) => {
+    try {
+        const result = await pool.query(`SELECT COUNT(*)::int AS pendentes FROM notificacoes WHERE status = 'pendente'`);
+        res.json({ pendentes: result.rows[0].pendentes });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/notificacoes', async (req, res) => {
+    const adminKey = req.headers['x-admin-password'];
+    if (!process.env.ADMIN_PASSWORD || adminKey !== process.env.ADMIN_PASSWORD) {
+        return res.status(401).json({ error: 'Acesso não autorizado.' });
+    }
+
+    try {
+        const result = await pool.query(`
+            SELECT 
+                n.id,
+                n.tipo,
+                n.processo_id,
+                n.operador_id,
+                n.ocorrencia,
+                n.mensagem,
+                n.status,
+                TO_CHAR(n.criado_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI') AS data_solicitacao,
+                TO_CHAR(n.resolvido_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI') AS data_resolucao,
+                o.nome AS aluno_nome,
+                pr.nome_operacao,
+                pr.maquina_sugerida,
+                pr.tempo_planejado_min,
+                pe.nome AS peca_nome,
+                pe.pos AS peca_pos,
+                proj.nome AS projeto_nome
+            FROM notificacoes n
+            LEFT JOIN operadores o ON n.operador_id = o.id
+            LEFT JOIN processos pr ON n.processo_id = pr.id
+            LEFT JOIN pecas pe ON pr.peca_id = pe.id
+            LEFT JOIN estampos est ON pe.estampo_id = est.id
+            LEFT JOIN projetos proj ON est.projeto_id = proj.id
+            ORDER BY (n.status = 'pendente') DESC, n.criado_em DESC
+            LIMIT 50
+        `);
+        res.json(result.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.put('/api/notificacoes/:id/aprovar', async (req, res) => {
+    const adminKey = req.headers['x-admin-password'];
+    if (!process.env.ADMIN_PASSWORD || adminKey !== process.env.ADMIN_PASSWORD) {
+        return res.status(401).json({ error: 'Acesso não autorizado.' });
+    }
+
+    const { id } = req.params;
+    try {
+        await pool.query('BEGIN');
+
+        const notifRes = await pool.query(
+            `SELECT * FROM notificacoes WHERE id = $1 AND status = 'pendente'`,
+            [id]
+        );
+        if (notifRes.rows.length === 0) {
+            await pool.query('ROLLBACK');
+            return res.status(404).json({ error: 'Notificação não encontrada ou já resolvida.' });
+        }
+
+        const notif = notifRes.rows[0];
+        const procRes = await pool.query(
+            `SELECT nome_operacao, tempo_planejado_min FROM processos WHERE id = $1`,
+            [notif.processo_id]
+        );
+        const processo = procRes.rows[0];
+        const tempoPlanejado = Number(processo?.tempo_planejado_min) || 0;
+
+        // Verifica se o aluno já possui apontamentos reais registrados nesta operação
+        const historicoReal = await pool.query(`
+            SELECT
+                COUNT(*) AS total_sessoes,
+                COALESCE(SUM(EXTRACT(EPOCH FROM (data_hora_fim - data_hora_inicio)) / 60.0), 0) AS total_min
+            FROM apontamentos
+            WHERE processo_id = $1 AND operador_id = $2 AND data_hora_fim IS NOT NULL
+        `, [notif.processo_id, notif.operador_id]);
+
+        const teveApontamentoReal = Number(historicoReal.rows[0].total_sessoes) > 0;
+        let tempoRealMin = Number(historicoReal.rows[0].total_min) || 0;
+
+        // Se solicitou sem dar Play, gera o apontamento retroativo (sem bônus de disciplina/eficiência)
+        if (!teveApontamentoReal) {
+            const tempoFallback = tempoPlanejado > 0 ? tempoPlanejado : 1;
+            await pool.query(`
+                INSERT INTO apontamentos (processo_id, operador_id, data_hora_inicio, data_hora_fim, ocorrencia)
+                VALUES ($1, $2, CURRENT_TIMESTAMP - (CAST($3 AS NUMERIC) * INTERVAL '1 minute'), CURRENT_TIMESTAMP, $4)
+            `, [notif.processo_id, notif.operador_id, tempoFallback, notif.ocorrencia || 'Conclusão 100% aprovada pelo professor (sem apontamento prévio)']);
+            tempoRealMin = tempoFallback;
+        }
+
+        // Conclui o processo
+        await pool.query(`UPDATE processos SET status = 'Concluído' WHERE id = $1`, [notif.processo_id]);
+
+        // Calcula o XP Dinâmico respeitando se houve apontamento real ou não
+        const { xpTotalGanho, detalhesXp } = calcularXpDinamico(
+            processo?.nome_operacao || 'Operação',
+            tempoPlanejado,
+            teveApontamentoReal,
+            tempoRealMin,
+            notif.ocorrencia,
+            'Aprovado'
+        );
+
+        for (const item of detalhesXp) {
+            await pool.query(
+                `INSERT INTO xp_historico (operador_id, processo_id, pontos, categoria, motivo) VALUES ($1, $2, $3, $4, $5)`,
+                [notif.operador_id, notif.processo_id, item.pontos, item.categoria, item.motivo]
+            );
+        }
+
+        await pool.query(
+            `UPDATE operadores SET xp_acumulado = COALESCE(xp_acumulado, 0) + $1 WHERE id = $2`,
+            [xpTotalGanho, notif.operador_id]
+        );
+
+        await pool.query(
+            `UPDATE notificacoes SET status = 'aprovada', resolvido_em = CURRENT_TIMESTAMP WHERE id = $1`,
+            [id]
+        );
+
+        await pool.query('COMMIT');
+        res.json({
+            message: `Operação aprovada e concluída! +${xpTotalGanho} XP creditados ao aluno.`,
+            xp_ganho: xpTotalGanho,
+            detalhes: detalhesXp
+        });
+    } catch (err) {
+        await pool.query('ROLLBACK');
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.put('/api/notificacoes/:id/rejeitar', async (req, res) => {
+    const adminKey = req.headers['x-admin-password'];
+    if (!process.env.ADMIN_PASSWORD || adminKey !== process.env.ADMIN_PASSWORD) {
+        return res.status(401).json({ error: 'Acesso não autorizado.' });
+    }
+
+    const { id } = req.params;
+    try {
+        await pool.query('BEGIN');
+
+        const notifRes = await pool.query(
+            `SELECT * FROM notificacoes WHERE id = $1 AND status = 'pendente'`,
+            [id]
+        );
+        if (notifRes.rows.length === 0) {
+            await pool.query('ROLLBACK');
+            return res.status(404).json({ error: 'Notificação não encontrada ou já resolvida.' });
+        }
+
+        const notif = notifRes.rows[0];
+
+        await pool.query(`UPDATE processos SET status = 'Pendente' WHERE id = $1`, [notif.processo_id]);
+        await pool.query(
+            `UPDATE notificacoes SET status = 'rejeitada', resolvido_em = CURRENT_TIMESTAMP WHERE id = $1`,
+            [id]
+        );
+
+        await pool.query('COMMIT');
+        res.json({ message: 'Solicitação recusada. A operação voltou a ficar aberta.' });
+    } catch (err) {
+        await pool.query('ROLLBACK');
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.post('/api/apontamentos/manual', async (req, res) => {
     try {
-        await pool.query(`INSERT INTO apontamentos (processo_id, operador_id, data_hora_inicio, data_hora_fim) VALUES ($1, $2, $3, $4)`, [req.body.processo_id, req.body.operador_id, req.body.data_hora_inicio, req.body.data_hora_fim]);
+        await pool.query(
+            `INSERT INTO apontamentos (processo_id, operador_id, data_hora_inicio, data_hora_fim) VALUES ($1, $2, $3, $4)`,
+            [req.body.processo_id, req.body.operador_id, req.body.data_hora_inicio, req.body.data_hora_fim]
+        );
         res.json({ message: 'Apontamento retroativo salvo!' });
     } catch (error) { res.status(500).json({ error: error.message }); }
 });
@@ -448,7 +647,7 @@ app.get('/api/relatorios/processos', async (req, res) => {
     try {
         const turma_id = req.query.turma_id || await getTurmaAtiva();
         const operador_id = req.query.operador_id;
-        
+
         let query = `
             WITH apontamentos_unicos AS (
                 SELECT 
@@ -490,24 +689,24 @@ app.get('/api/relatorios/processos', async (req, res) => {
             LEFT JOIN tempo_real_processo tr ON tr.processo_id = pr.id
             WHERE proj.turma_id = $1
         `;
-        
+
         const params = [turma_id];
-        
+
         if (operador_id && operador_id !== 'todos') {
             query += ` AND tr.operador_id_reg = $2`;
             params.push(operador_id);
         }
-        
+
         query += ` 
             GROUP BY proj.nome, pec.nome, pr.nome_operacao, pr.maquina_sugerida
             ORDER BY proj.nome, pec.nome, MIN(pr.ordem_execucao);
         `;
-        
+
         const result = await pool.query(query, params);
         res.json(result.rows);
-    } catch (err) { 
+    } catch (err) {
         console.error("Erro na rota de relatórios/processos:", err);
-        res.status(500).json({ error: err.message }); 
+        res.status(500).json({ error: err.message });
     }
 });
 
@@ -553,9 +752,9 @@ app.get('/api/relatorios/ao-vivo', async (req, res) => {
         `;
         const result = await pool.query(query, [turma_id]);
         res.json(result.rows);
-    } catch (err) { 
+    } catch (err) {
         console.error("Erro na Rota Ao Vivo:", err.message);
-        res.status(500).json({ error: err.message }); 
+        res.status(500).json({ error: err.message });
     }
 });
 
@@ -825,9 +1024,9 @@ app.post('/api/estoque', async (req, res) => {
             [codigo_interno || null, descricao, categoria, especificacao, estoque_minimo || 0]
         );
         res.status(201).json(result.rows[0]);
-    } catch (err) { 
+    } catch (err) {
         if (err.code === '23505') return res.status(400).json({ error: 'Já existe um item com este código interno.' });
-        res.status(500).json({ error: err.message }); 
+        res.status(500).json({ error: err.message });
     }
 });
 
@@ -856,10 +1055,10 @@ app.delete('/api/estoque/:id', async (req, res) => {
 
 app.post('/api/estoque/movimentar', async (req, res) => {
     const { item_id, tipo_movimento, quantidade, operador_id, projeto_id, observacao } = req.body;
-    
+
     try {
         await pool.query('BEGIN');
-        
+
         await pool.query(
             `INSERT INTO estoque_movimentacoes (item_id, tipo_movimento, quantidade, operador_id, projeto_id, observacao) 
              VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -874,9 +1073,9 @@ app.post('/api/estoque/movimentar', async (req, res) => {
 
         await pool.query('COMMIT');
         res.json({ message: `Movimentação de ${tipo_movimento} realizada com sucesso!` });
-    } catch (err) { 
+    } catch (err) {
         await pool.query('ROLLBACK');
-        res.status(500).json({ error: err.message }); 
+        res.status(500).json({ error: err.message });
     }
 });
 
@@ -901,8 +1100,8 @@ app.get('/api/estoque/movimentacoes', async (req, res) => {
         `;
         const result = await pool.query(query);
         res.json(result.rows);
-    } catch (err) { 
-        res.status(500).json({ error: err.message }); 
+    } catch (err) {
+        res.status(500).json({ error: err.message });
     }
 });
 
@@ -999,3 +1198,5 @@ app.put('/api/operadores/:id/foto', async (req, res) => {
         res.status(500).json({ error: err.message });
     }
 });
+
+app.listen(port, () => { console.log(`Servidor rodando na porta ${port}`); });
